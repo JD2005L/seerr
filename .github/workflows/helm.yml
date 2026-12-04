@@ -83,6 +83,7 @@ jobs:
           name: artifacts
           include-hidden-files: true
           path: .cr-release-packages/
+          retention-days: 1
 
   publish:
     name: Publish to ghcr.io

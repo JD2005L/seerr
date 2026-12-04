@@ -67,3 +67,4 @@ jobs:
             lychee/out.md
             lychee/results.json
           if-no-files-found: ignore
+          retention-days: 1
