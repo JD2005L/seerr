@@ -60,4 +60,4 @@ jobs:
         with:
           name: issue-index
           path: bin/duplicate-detector/issue_index.json
-          retention-days: 7
+          retention-days: 1
