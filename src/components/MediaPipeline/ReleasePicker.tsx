@@ -25,7 +25,6 @@ import { Transition } from '@headlessui/react';
 import {
   ArrowDownIcon,
   ArrowDownTrayIcon,
-  ArrowPathIcon,
   ArrowUpIcon,
   ExclamationTriangleIcon,
 } from '@heroicons/react/24/solid';
@@ -440,12 +439,6 @@ const Picker = ({ requestId, type, title, onClose, onPicked }: PickerProps) => {
               </ul>
             </div>
           </>
-        )}
-        {!found?.length && startedAt == null && (
-          <Button onClick={() => search(true)}>
-            <ArrowPathIcon />
-            <span>{intl.formatMessage(messages.again)}</span>
-          </Button>
         )}
       </div>
     </Modal>
