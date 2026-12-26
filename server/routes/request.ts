@@ -32,11 +32,14 @@ import {
   parseMediaId,
   parseMediaType,
   requestFanoutHelp,
+  resolveOwner,
   toggleFanout,
 } from '@server/lib/fanout';
 import { libraryAccess, requestOwnerPatterns } from '@server/lib/libraryAccess';
 import { Permission } from '@server/lib/permissions';
+import { stuckRequestIds } from '@server/lib/pipelineStatus'; // Levac fork
 import { getSettings } from '@server/lib/settings';
+import { maySeeTitle } from '@server/lib/titleLibraries'; // Levac fork
 import logger from '@server/logger';
 import { isAuthenticated } from '@server/middleware/auth';
 import requestLock, {
@@ -125,13 +128,23 @@ requestRoutes.get('/fanout/status', async (req, res, next) => {
 
 requestRoutes.post('/fanout', async (req, res, next) => {
   try {
+    const type = parseMediaType(req.body.mediaType);
+    const tmdbId = parseMediaId(req.body.tmdbId);
+    const tvdbId = parseMediaId(req.body.tvdbId);
+    await resolveOwner(req.user, req.body.owner);
+    if (
+      req.body.desiredState !== 'absent' &&
+      (tmdbId || tvdbId) &&
+      !(await maySeeTitle(req.user, type, tmdbId, tvdbId))
+    )
+      throw new FanoutError(403, "It isn't in a library you can see.");
     return res.json(
       await toggleFanout(
         req.user,
         req.body.owner,
-        parseMediaType(req.body.mediaType),
-        parseMediaId(req.body.tmdbId),
-        parseMediaId(req.body.tvdbId),
+        type,
+        tmdbId,
+        tvdbId,
         req.body.desiredState
       )
     );
@@ -203,6 +216,13 @@ requestRoutes.get<Record<string, unknown>, RequestResultsResponse>(
         case 'available':
         case 'deleted':
           statusFilter = [MediaRequestStatus.COMPLETED];
+          break;
+        // Levac fork: open requests the Media Pipeline says have a problem.
+        case 'stuck':
+          statusFilter = [
+            MediaRequestStatus.APPROVED,
+            MediaRequestStatus.COMPLETED,
+          ];
           break;
         default:
           statusFilter = [
@@ -280,6 +300,13 @@ requestRoutes.get<Record<string, unknown>, RequestResultsResponse>(
             mediaStatus: mediaStatusFilter,
           }
         );
+
+      if (req.query.filter === 'stuck') {
+        // 0 is nobody's request: an empty list is not valid SQL.
+        query = query.andWhere('request.id IN (:...stuck)', {
+          stuck: [0, ...(await stuckRequestIds())],
+        });
+      }
 
       if (
         !req.user?.hasPermission(

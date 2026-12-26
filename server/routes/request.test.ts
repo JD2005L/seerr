@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { before, beforeEach, describe, it, mock } from 'node:test';
+import { afterEach, before, beforeEach, describe, it, mock } from 'node:test';
 
 import TheMovieDb from '@server/api/themoviedb';
 import type {
@@ -18,6 +18,10 @@ import OverrideRule from '@server/entity/OverrideRule';
 import Season from '@server/entity/Season';
 import SeasonRequest from '@server/entity/SeasonRequest';
 import { User } from '@server/entity/User';
+import {
+  librarySources,
+  resetLibraryAccessCache,
+} from '@server/lib/libraryAccess';
 import { Permission } from '@server/lib/permissions';
 import type { RadarrSettings, SonarrSettings } from '@server/lib/settings';
 import { getSettings } from '@server/lib/settings';
@@ -2014,6 +2018,55 @@ describe('DELETE /request/:requestId, orphaned season status reset', () => {
 });
 
 describe('per-owner library fan-out', () => {
+  // A title can only be copied from a library the person can see: these are in
+  // the demo user's own.
+  const originals = { ...librarySources };
+  beforeEach(() => {
+    librarySources.loadIndex = async () => ({
+      sections: [
+        { key: '1', owner: 'demo' },
+        { key: '2', owner: 'demo' },
+      ],
+      entries: [
+        ...[999123, 998822, 999124, 999127, 987654, 87234, 87777].map(
+          (tmdbId) => ({
+            section: '1',
+            type: MediaType.MOVIE,
+            tmdbId,
+            addedAt: 1,
+          })
+        ),
+        ...[999123, 998821, 999125].map((tmdbId) => ({
+          section: '2',
+          type: MediaType.TV,
+          tmdbId,
+          addedAt: 1,
+        })),
+        ...[998821, 765432].map((tvdbId) => ({
+          section: '2',
+          type: MediaType.TV,
+          tvdbId,
+          addedAt: 1,
+        })),
+      ],
+    });
+    librarySources.loadShared = async () => new Map();
+    resetLibraryAccessCache();
+  });
+  afterEach(() => {
+    Object.assign(librarySources, originals);
+    resetLibraryAccessCache();
+  });
+
+  it('copies only titles in a library they can see', async () => {
+    const demo = await loginAs('demo@seerr.dev', 'test1234');
+    const res = await demo
+      .post('/request/fanout')
+      .send({ mediaType: 'movie', tmdbId: 555001 });
+    assert.strictEqual(res.status, 403);
+    assert.match(res.body.message, /library you can see/);
+  });
+
   it('separates unseen movie and TV titles with the same numeric ID', async () => {
     const demo = await loginAs('demo@seerr.dev', 'test1234');
     const movie = await demo

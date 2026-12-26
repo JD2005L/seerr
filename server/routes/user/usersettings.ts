@@ -10,6 +10,8 @@ import type {
   UserSettingsGeneralResponse,
   UserSettingsNotificationsResponse,
 } from '@server/interfaces/api/userSettingsInterfaces';
+import { currentOwner } from '@server/lib/fanout'; // Levac fork
+import { claimsAnotherLibrary } from '@server/lib/libraryAccess'; // Levac fork
 import { Permission } from '@server/lib/permissions';
 import { getSettings } from '@server/lib/settings';
 import logger from '@server/logger';
@@ -102,6 +104,7 @@ userSettingsRoutes.post<
     }
 
     const oldEmail = user.email;
+    const ownerBefore = currentOwner(user); // Levac fork
     user.username = req.body.username;
     if (user.userType !== UserType.PLEX) {
       user.email = req.body.email || user.jellyfinUsername || user.email;
@@ -113,6 +116,17 @@ userSettingsRoutes.post<
 
     if (oldEmail !== user.email && existingUser) {
       throw new ApiError(400, ApiErrorCode.InvalidEmail);
+    }
+
+    // Levac fork: the name decides which Plex library is theirs.
+    if (
+      !req.user?.hasPermission(Permission.MANAGE_USERS) &&
+      (await claimsAnotherLibrary(user, ownerBefore))
+    ) {
+      return next({
+        status: 403,
+        message: "That name belongs to someone else's library.",
+      });
     }
 
     // Update quota values only if the user has the correct permissions

@@ -6541,6 +6541,7 @@ paths:
                 failed,
                 deleted,
                 completed,
+                stuck,
               ]
         - in: query
           name: sort
@@ -6697,6 +6698,423 @@ paths:
                   statuses:
                     type: array
                     items: { type: object }
+  /pipeline/requests/{requestId}/recheck:
+    post:
+      summary: Look at a request again everywhere, with a Plex scan
+      tags: [request]
+      parameters:
+        - in: path
+          name: requestId
+          required: true
+          schema: { type: integer }
+      security:
+        - cookieAuth: []
+        - apiKey: []
+      responses:
+        '200':
+          description: What it found
+        '400':
+          description: Invalid input
+        '403':
+          description: Permission denied
+        '404':
+          description: Not found, not visible to the caller, or not something this pipeline can do
+        '409':
+          description: Refused; the message says why
+        '503':
+          description: The pipeline could not be reached, or its data could not be read
+  /pipeline/requests/{requestId}/alert:
+    post:
+      summary: Ask the AI to fix the problem on a request
+      tags: [request]
+      parameters:
+        - in: path
+          name: requestId
+          required: true
+          schema: { type: integer }
+      security:
+        - cookieAuth: []
+        - apiKey: []
+      responses:
+        '200':
+          description: The AI was told
+        '400':
+          description: Invalid input
+        '403':
+          description: Permission denied
+        '404':
+          description: Not found, not visible to the caller, or not something this pipeline can do
+        '409':
+          description: Refused; the message says why
+        '503':
+          description: The pipeline could not be reached, or its data could not be read
+  /pipeline/requests/{requestId}/cancel:
+    post:
+      summary: Cancel a request that is not in the library yet
+      description: Requester or MANAGE_REQUESTS.
+      tags: [request]
+      parameters:
+        - in: path
+          name: requestId
+          required: true
+          schema: { type: integer }
+      security:
+        - cookieAuth: []
+        - apiKey: []
+      responses:
+        '200':
+          description: Cancelled
+        '400':
+          description: Invalid input
+        '403':
+          description: Permission denied
+        '404':
+          description: Not found, not visible to the caller, or not something this pipeline can do
+        '409':
+          description: Refused; the message says why
+        '503':
+          description: The pipeline could not be reached, or its data could not be read
+  /pipeline/requests/{requestId}/releases:
+    get:
+      summary: Downloads to choose from for a request
+      description: Requester or MANAGE_REQUESTS, whose requests of that type are auto-approved.
+      tags: [request]
+      parameters:
+        - in: path
+          name: requestId
+          required: true
+          schema: { type: integer }
+        - in: query
+          name: fresh
+          description: Search the indexers again
+          schema: { type: string, enum: ['0', '1'] }
+        - in: query
+          name: poll
+          description: Waiting on a search already under way
+          schema: { type: string, enum: ['0', '1'] }
+      security:
+        - cookieAuth: []
+        - apiKey: []
+      responses:
+        '200':
+          description: The results, or searching true while the indexers are still answering
+        '400':
+          description: Invalid input
+        '403':
+          description: Permission denied
+        '404':
+          description: Not found, not visible to the caller, or not something this pipeline can do
+        '409':
+          description: Refused; the message says why
+        '503':
+          description: The pipeline could not be reached, or its data could not be read
+  /pipeline/requests/{requestId}/grab:
+    post:
+      summary: Download one of the results of this request's own search
+      tags: [request]
+      parameters:
+        - in: path
+          name: requestId
+          required: true
+          schema: { type: integer }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [release]
+              properties:
+                release:
+                  { type: string, description: The id of a search result }
+      security:
+        - cookieAuth: []
+        - apiKey: []
+      responses:
+        '200':
+          description: The download was started
+        '400':
+          description: Invalid input
+        '403':
+          description: Permission denied
+        '404':
+          description: Not found, not visible to the caller, or not something this pipeline can do
+        '409':
+          description: Refused; the message says why
+        '503':
+          description: The pipeline could not be reached, or its data could not be read
+  /pipeline/title/{mediaType}/{tmdbId}:
+    get:
+      summary: Where every request for a title really is
+      tags: [request]
+      parameters:
+        - in: path
+          name: mediaType
+          required: true
+          schema: { type: string, enum: [movie, tv] }
+        - in: path
+          name: tmdbId
+          required: true
+          schema: { type: integer }
+      security:
+        - cookieAuth: []
+        - apiKey: []
+      responses:
+        '200':
+          description: The requests the caller can see, with their history and the actions they may take
+        '400':
+          description: Invalid input
+        '403':
+          description: Permission denied
+        '404':
+          description: Not found, not visible to the caller, or not something this pipeline can do
+        '409':
+          description: Refused; the message says why
+        '503':
+          description: The pipeline could not be reached, or its data could not be read
+  /pipeline/title/tv/{tmdbId}/episodes:
+    get:
+      summary: The episodes of a show and what is asked for
+      tags: [request]
+      parameters:
+        - in: path
+          name: tmdbId
+          required: true
+          schema: { type: integer }
+        - in: query
+          name: userId
+          schema: { type: integer }
+      security:
+        - cookieAuth: []
+        - apiKey: []
+      responses:
+        '200':
+          description: Seasons and episodes
+        '400':
+          description: Invalid input
+        '403':
+          description: Permission denied
+        '404':
+          description: Not found, not visible to the caller, or not something this pipeline can do
+        '409':
+          description: Refused; the message says why
+        '503':
+          description: The pipeline could not be reached, or its data could not be read
+    post:
+      summary: Ask for seasons or single episodes
+      description: Same permissions, quotas and approval as a request in Seerr.
+      tags: [request]
+      parameters:
+        - in: path
+          name: tmdbId
+          required: true
+          schema: { type: integer }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                seasons: { type: array, items: { type: integer } }
+                episodes:
+                  type: array
+                  description: Pairs of season and episode number
+                  items: { type: array, items: { type: integer } }
+                userId:
+                  type: integer
+                  description: Ask for someone else; needs MANAGE_REQUESTS
+      security:
+        - cookieAuth: []
+        - apiKey: []
+      responses:
+        '200':
+          description: Seasons and episodes afterwards
+        '400':
+          description: Invalid input
+        '403':
+          description: Permission denied
+        '404':
+          description: Not found, not visible to the caller, or not something this pipeline can do
+        '409':
+          description: Refused; the message says why
+        '503':
+          description: The pipeline could not be reached, or its data could not be read
+  /pipeline/title/tv/{tmdbId}/follow:
+    get:
+      summary: Whether a show's new episodes download by themselves
+      tags: [request]
+      parameters:
+        - in: path
+          name: tmdbId
+          required: true
+          schema: { type: integer }
+      security:
+        - cookieAuth: []
+        - apiKey: []
+      responses:
+        '200':
+          description: new, on, off, or null when there is nothing to offer
+        '400':
+          description: Invalid input
+        '403':
+          description: Permission denied
+        '404':
+          description: Not found, not visible to the caller, or not something this pipeline can do
+        '409':
+          description: Refused; the message says why
+        '503':
+          description: The pipeline could not be reached, or its data could not be read
+    post:
+      summary: Track new episodes of a show, or stop
+      description: MANAGE_REQUESTS or the owner of a library the show is in.
+      tags: [request]
+      parameters:
+        - in: path
+          name: tmdbId
+          required: true
+          schema: { type: integer }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [follow]
+              properties:
+                follow: { type: boolean }
+      security:
+        - cookieAuth: []
+        - apiKey: []
+      responses:
+        '200':
+          description: The new state
+        '400':
+          description: Invalid input
+        '403':
+          description: Permission denied
+        '404':
+          description: Not found, not visible to the caller, or not something this pipeline can do
+        '409':
+          description: Refused; the message says why
+        '503':
+          description: The pipeline could not be reached, or its data could not be read
+  /pipeline/title/{mediaType}/{tmdbId}/libraries:
+    get:
+      summary: Whose libraries have a title
+      tags: [request]
+      parameters:
+        - in: path
+          name: mediaType
+          required: true
+          schema: { type: string, enum: [movie, tv] }
+        - in: path
+          name: tmdbId
+          required: true
+          schema: { type: integer }
+        - in: query
+          name: fresh
+          description: Read Plex now
+          schema: { type: string, enum: ['0', '1'] }
+      security:
+        - cookieAuth: []
+        - apiKey: []
+      responses:
+        '200':
+          description: The libraries the caller can see and what they may change
+        '400':
+          description: Invalid input
+        '403':
+          description: Permission denied
+        '404':
+          description: Not found, not visible to the caller, or not something this pipeline can do
+        '409':
+          description: Refused; the message says why
+        '503':
+          description: The pipeline could not be reached, or its data could not be read
+    post:
+      summary: Copy a title into libraries, or take it out
+      tags: [request]
+      parameters:
+        - in: path
+          name: mediaType
+          required: true
+          schema: { type: string, enum: [movie, tv] }
+        - in: path
+          name: tmdbId
+          required: true
+          schema: { type: integer }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [want]
+              properties:
+                want: { type: string, enum: [add, remove] }
+                owners:
+                  type: array
+                  description: Library owners; the caller's own library when left out. Others need MANAGE_REQUESTS.
+                  items: { type: string }
+      security:
+        - cookieAuth: []
+        - apiKey: []
+      responses:
+        '200':
+          description: The outcome for each library
+        '400':
+          description: Invalid input
+        '403':
+          description: Permission denied
+        '404':
+          description: Not found, not visible to the caller, or not something this pipeline can do
+        '409':
+          description: Refused; the message says why
+        '503':
+          description: The pipeline could not be reached, or its data could not be read
+  /pipeline/title/{mediaType}/{tmdbId}/delete:
+    post:
+      summary: Delete one library's copy of a title
+      description: Own library, or any with MANAGE_REQUESTS. The last copy needs MANAGE_REQUESTS.
+      tags: [request]
+      parameters:
+        - in: path
+          name: mediaType
+          required: true
+          schema: { type: string, enum: [movie, tv] }
+        - in: path
+          name: tmdbId
+          required: true
+          schema: { type: integer }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [whole]
+              properties:
+                whole:
+                  type: boolean
+                  description: Whether the caller agreed to the files being deleted for good
+                owner: { type: string }
+      security:
+        - cookieAuth: []
+        - apiKey: []
+      responses:
+        '202':
+          description: Accepted; the libraries list shows how it goes
+        '400':
+          description: Invalid input
+        '403':
+          description: Permission denied
+        '404':
+          description: Not found, not visible to the caller, or not something this pipeline can do
+        '409':
+          description: Refused; the message says why
+        '503':
+          description: The pipeline could not be reached, or its data could not be read
   /request/fanout/owners:
     get:
       summary: List library owners with optional title status
@@ -6770,7 +7188,7 @@ paths:
         '403': { description: Permission denied }
   /request/fanout/help:
     post:
-      summary: Ask PVIBot to look at a library add or removal that did not work
+      summary: Ask the AI to look at a library add or removal that did not work
       tags: [request]
       requestBody:
         required: true
@@ -6791,13 +7209,13 @@ paths:
       responses:
         '200':
           {
-            description: Help request saved; status says whether PVIBot was reached,
+            description: Help request saved; status says whether the AI was reached,
           }
         '400': { description: Invalid input }
         '403': { description: Permission denied }
   /request/fanout/help/{helpId}/note:
     post:
-      summary: PVIBot reports progress on a help request
+      summary: The AI reports progress on a help request
       tags: [request]
       parameters:
         - in: path
