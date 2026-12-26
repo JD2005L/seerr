@@ -272,6 +272,12 @@ export function trim(
   };
 }
 
+/** What the tracker shows as "In library"; for a show, the aired episodes asked for. */
+export function inLibrary(row: PipelineRow): boolean {
+  const { done, problem } = trim(row);
+  return done && !problem && !row.declined;
+}
+
 /** Open requests with a problem: the Requests page's Stuck filter. */
 export async function stuckRequestIds(): Promise<number[]> {
   const got = await pipelineRows();

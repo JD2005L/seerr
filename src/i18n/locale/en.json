@@ -1048,6 +1048,7 @@
   "components.Settings.SettingsAbout.version": "Version",
   "components.Settings.SettingsAbout.versionCheckDisabled": "Version Check Disabled",
   "components.Settings.SettingsJobsCache.availability-sync": "Media Availability Sync",
+  "components.Settings.SettingsJobsCache.available-notice": "Request Available Notifications",
   "components.Settings.SettingsJobsCache.cache": "Cache",
   "components.Settings.SettingsJobsCache.cacheDescription": "Seerr caches requests to external API endpoints to optimize performance and avoid making unnecessary API calls.",
   "components.Settings.SettingsJobsCache.cacheflushed": "{cachename} cache flushed.",

@@ -142,6 +142,33 @@ build), and the `watchtower` container (it only watched Seerr).
   case upstream added a new size. The background poster rotation is
   upstream's and untouched. These files reach the image because `build.sh`
   bundles `public/` and the Dockerfile copies it over upstream's.
+- **"Request Now Available" means in your own library.** Seerr's status is
+  global, so its own message went out as soon as anybody had the title, and a
+  show only got one when every episode of the season was there. With the
+  pipeline configured those messages are off and a job (`available-notice`,
+  every minute, on the Jobs page) sends the same one when the pipeline says the
+  request is in the library without a problem, which is what the tracker shows
+  as "In library". For a show that means the aired episodes asked for; later
+  episodes send nothing. An approval of a title somebody else has sends the
+  ordinary approval message.
+  - One read of the pipeline's list per run, none when nobody is waiting.
+  - Once per request, ever: it is written to `request_available_notice`
+    before the message goes out. A crash in between loses that message.
+    Row 0 is when the pipeline was last read.
+  - First run (no row 0): every request that is completed, in its library, or
+    not in the pipeline's list but available in Seerr is recorded as `before`
+    and nobody is told. It waits for a first good, non-empty list.
+  - Pipeline (or Seerr) away for up to a day: everyone is told once it's back.
+    Longer: only what arrived in the last day by the pipeline's own time, the
+    rest is recorded as `late`. Declined and deleted requests never send.
+  - Not in the pipeline's list (4K, older than its 90 days): Seerr must have
+    everything asked for, and the title must be in the requester's own Plex
+    library, read at most every 10 minutes. Plex's list doesn't tell seasons or
+    quality, so a show or 4K request also needs the title to have arrived there
+    after the request; if they already had it, nothing is sent.
+  - No `levac-pipeline.json`: upstream's messages, unchanged.
+  - Code: `server/lib/availableNotice.ts`, with `pipelineSources.config()`
+    checks in `MediaRequestSubscriber` and `MediaRequest`.
 - **Ask to turn on notifications.** Right after a successful request or `Copy to my library`, a small prompt offers to turn on Web Push for this device (reusing upstream's `pushSubscriptionHelpers`). It shows only when push is supported, permission is undecided and the device has no subscription, and `Not now` hides it for 30 days. If permission is already granted it subscribes quietly. On iPhone/iPad outside the Home Screen app it explains how to add the site instead. A response interceptor spots the successful requests, so the request modals are untouched. Code: `src/components/NotifyPrompt/` (`decide.ts` holds the tested decision), mounted in `Layout`.
 
 ## Who may do what
