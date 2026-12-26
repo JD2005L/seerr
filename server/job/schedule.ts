@@ -1,6 +1,7 @@
 import { MediaServerType } from '@server/constants/server';
 import blocklistedTagsProcessor from '@server/job/blocklistedTagsProcessor';
 import availabilitySync from '@server/lib/availabilitySync';
+import { runAvailableNotice } from '@server/lib/availableNotice';
 import downloadTracker from '@server/lib/downloadtracker';
 import ImageProxy from '@server/lib/imageproxy';
 import refreshToken from '@server/lib/refreshToken';
@@ -262,6 +263,21 @@ export const startJobs = (): void => {
     }),
     running: () => blocklistedTagsProcessor.status().running,
     cancelFn: () => blocklistedTagsProcessor.cancel(),
+  });
+
+  // Levac fork: tell people when their request is in their own library
+  scheduledJobs.push({
+    id: 'available-notice',
+    name: 'Request Available Notifications',
+    type: 'command',
+    interval: 'seconds',
+    cronSchedule: jobs['available-notice'].schedule,
+    job: schedule.scheduleJob(jobs['available-notice'].schedule, () => {
+      logger.debug('Starting scheduled job: Request Available Notifications', {
+        label: 'Jobs',
+      });
+      runAvailableNotice();
+    }),
   });
 
   logger.info('Scheduled jobs loaded', { label: 'Jobs' });

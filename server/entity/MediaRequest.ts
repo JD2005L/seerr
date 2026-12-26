@@ -10,6 +10,7 @@ import { rememberNoSearch } from '@server/lib/noSearch';
 import notificationManager, { Notification } from '@server/lib/notifications';
 import overrideRules from '@server/lib/overrideRules';
 import { Permission } from '@server/lib/permissions';
+import { pipelineSources } from '@server/lib/pipelineStatus';
 import { getSettings } from '@server/lib/settings';
 import logger from '@server/logger';
 import { DbAwareColumn, resolveDbType } from '@server/utils/DbColumnHelper';
@@ -681,9 +682,12 @@ export class MediaRequest {
         return;
       }
 
+      // Levac fork: with the Media Pipeline, somebody else having it isn't
+      // available to them yet. server/lib/availableNotice.ts tells them then.
       if (
         this.status === MediaRequestStatus.APPROVED &&
-        media[this.is4k ? 'status4k' : 'status'] === MediaStatus.AVAILABLE
+        media[this.is4k ? 'status4k' : 'status'] === MediaStatus.AVAILABLE &&
+        !pipelineSources.config()
       ) {
         logger.info(
           'Media is already available. Sending availability notification instead of approval.',

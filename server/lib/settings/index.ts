@@ -372,7 +372,9 @@ export type JobId =
   | 'jellyfin-full-scan'
   | 'image-cache-cleanup'
   | 'availability-sync'
-  | 'process-blocklisted-tags';
+  | 'process-blocklisted-tags'
+  // Levac fork
+  | 'available-notice';
 
 export interface AllSettings {
   clientId: string;
@@ -613,6 +615,9 @@ class Settings {
         },
         'process-blocklisted-tags': {
           schedule: '0 30 1 */7 * *',
+        },
+        'available-notice': {
+          schedule: '30 * * * * *',
         },
       },
       network: {

@@ -19,6 +19,7 @@ import Season from '@server/entity/Season';
 import SeasonRequest from '@server/entity/SeasonRequest';
 import { skipsSearch } from '@server/lib/noSearch';
 import notificationManager, { Notification } from '@server/lib/notifications';
+import { pipelineSources } from '@server/lib/pipelineStatus';
 import { getSettings } from '@server/lib/settings';
 import logger from '@server/logger';
 import { withNestedTransaction } from '@server/utils/nestedTransaction';
@@ -44,9 +45,24 @@ const sanitizeDisplayName = (displayName: string): string => {
 
 @EventSubscriber()
 export class MediaRequestSubscriber implements EntitySubscriberInterface<MediaRequest> {
+  /**
+   * Levac fork: the same messages for a request that is in the requester's own
+   * library, whatever Seerr's global status says. [claim] is asked right before
+   * sending and may say no (see server/lib/availableNotice.ts).
+   */
+  public async notifyInLibrary(
+    entity: MediaRequest,
+    claim: () => Promise<boolean>
+  ): Promise<void> {
+    if (entity.type === MediaType.MOVIE)
+      await this.notifyAvailableMovie(entity, undefined, claim);
+    else await this.notifyAvailableSeries(entity, undefined, claim);
+  }
+
   private async notifyAvailableMovie(
     entity: MediaRequest,
-    event?: UpdateEvent<MediaRequest>
+    event?: UpdateEvent<MediaRequest>,
+    claim?: () => Promise<boolean>
   ) {
     // Get fresh media state using event manager
     let latestMedia: Media | null = null;
@@ -65,7 +81,9 @@ export class MediaRequestSubscriber implements EntitySubscriberInterface<MediaRe
     // Check availability using fresh media state
     if (
       !latestMedia ||
-      latestMedia[entity.is4k ? 'status4k' : 'status'] !== MediaStatus.AVAILABLE
+      (!claim &&
+        latestMedia[entity.is4k ? 'status4k' : 'status'] !==
+          MediaStatus.AVAILABLE)
     ) {
       return;
     }
@@ -76,6 +94,7 @@ export class MediaRequestSubscriber implements EntitySubscriberInterface<MediaRe
       const movie = await tmdb.getMovie({
         movieId: entity.media.tmdbId,
       });
+      if (claim && !(await claim())) return;
 
       notificationManager.sendNotification(Notification.MEDIA_AVAILABLE, {
         event: `${entity.is4k ? '4K ' : ''}Movie Request Now Available`,
@@ -105,7 +124,8 @@ export class MediaRequestSubscriber implements EntitySubscriberInterface<MediaRe
 
   private async notifyAvailableSeries(
     entity: MediaRequest,
-    event?: UpdateEvent<MediaRequest>
+    event?: UpdateEvent<MediaRequest>,
+    claim?: () => Promise<boolean>
   ) {
     // Get fresh media state with seasons using event manager
     let latestMedia: Media | null = null;
@@ -139,7 +159,7 @@ export class MediaRequestSubscriber implements EntitySubscriberInterface<MediaRe
       availableSeasons.length > 0 &&
       availableSeasons.length === requestedSeasons.length;
 
-    if (!isMediaAvailable) {
+    if (!isMediaAvailable && !claim) {
       return;
     }
 
@@ -147,6 +167,7 @@ export class MediaRequestSubscriber implements EntitySubscriberInterface<MediaRe
 
     try {
       const tv = await tmdb.getTvShow({ tvId: entity.media.tmdbId });
+      if (claim && !(await claim())) return;
 
       notificationManager.sendNotification(Notification.MEDIA_AVAILABLE, {
         event: `${entity.is4k ? '4K ' : ''}Series Request Now Available`,
@@ -788,9 +809,7 @@ export class MediaRequestSubscriber implements EntitySubscriberInterface<MediaRe
           seriesType,
           tags,
           monitored: true,
-          monitorNewItems: skipSearch
-            ? 'none'
-            : sonarrSettings.monitorNewItems,
+          monitorNewItems: skipSearch ? 'none' : sonarrSettings.monitorNewItems,
           searchNow: !sonarrSettings.preventSearch && !skipSearch,
         };
 
@@ -1142,7 +1161,12 @@ export class MediaRequestSubscriber implements EntitySubscriberInterface<MediaRe
         await this.updateParentStatus(manager, event.entity as MediaRequest);
       });
 
-      if (event.entity.status === MediaRequestStatus.COMPLETED) {
+      // Levac fork: with the Media Pipeline, server/lib/availableNotice.ts
+      // tells them once it's in their own library.
+      if (
+        event.entity.status === MediaRequestStatus.COMPLETED &&
+        !pipelineSources.config()
+      ) {
         if (event.entity.media.mediaType === MediaType.MOVIE) {
           await this.notifyAvailableMovie(event.entity as MediaRequest, event);
         }
