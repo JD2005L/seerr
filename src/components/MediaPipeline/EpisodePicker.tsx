@@ -194,7 +194,7 @@ const Picker = ({ tmdbId, title, onClose, onAsked }: PickerProps) => {
                         }
                         disabled={nothingLeft || !!running}
                         onChange={() => pickSeason(s.season)}
-                        className="disabled:opacity-40"
+                        className="border-gray-400 bg-gray-900 checked:border-indigo-400 hover:border-gray-300 checked:hover:border-indigo-300 focus:ring-indigo-400 focus:ring-offset-gray-800 disabled:opacity-40"
                       />
                     </label>
                     <button
@@ -256,7 +256,7 @@ const Picker = ({ tmdbId, title, onClose, onAsked }: PickerProps) => {
                                 onChange={() =>
                                   setEpisodes(toggle(episodes, id))
                                 }
-                                className="flex-shrink-0 disabled:opacity-40"
+                                className="flex-shrink-0 border-gray-400 bg-gray-900 checked:border-indigo-400 hover:border-gray-300 checked:hover:border-indigo-300 focus:ring-indigo-400 focus:ring-offset-gray-800 disabled:opacity-40"
                               />
                               <span className="min-w-0 flex-1">
                                 <span
