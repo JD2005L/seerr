@@ -21,14 +21,21 @@ build), and the `watchtower` container (it only watched Seerr).
 
 `git diff v3.5.1 levac` (or whatever `fork/UPSTREAM` says) shows all of it:
 
-- **My Library fan-out.** On an available title, "Add to My Library" /
-  "Remove from My Library", plus a per-person menu for admins. Seerr only
-  records the wish in `media_fanout_intent`; the CT312 media routing watchdog
-  (`/opt/mcp-tools/scripts/media-routing-watchdog.mjs`, every 2 minutes) does
-  the actual add or remove and writes back `fulfilled` / `removed` / `error`.
-  Code: `server/lib/fanout.ts`, `server/routes/request.ts`,
-  `src/components/RequestButton/`, `server/constants/fanout.ts` (stage rules
-  and plain-language reasons, shared by the page and the PVIBot message).
+- **Libraries on title pages.** One "Libraries" button on every movie and TV
+  page that any library holds, partly available ones included. For people who
+  manage requests it opens a panel with every person's library and where the
+  title stands in each: tick several and copy it to all of them in one go
+  (each on its own, so one failing doesn't stop the others), take it out of
+  one, or delete the last copy. Everybody else gets "Copy to my library" for
+  titles in a library they can see, and "My library" for their own copy. A
+  line by the title says whose libraries have it, naming only those the person
+  may know about. With the pipeline's `libraries` action the Media Pipeline
+  does the work. Without it the panel falls back to the older fan-out: Seerr
+  records the wish in `media_fanout_intent` and the media routing watchdog
+  does the add or remove and writes back `fulfilled` / `removed` / `error`
+  (no Delete then). Code: `src/components/MediaPipeline/Libraries.tsx`,
+  `LibrariesLine.tsx`, `server/lib/titleLibraries.ts`, `server/lib/fanout.ts`,
+  `server/constants/fanout.ts`.
 - **"Available" means available to that person.** Seerr's status is global, so
   a poster showed the green check for a title only in someone else's library.
   `GET /api/v1/library/mine` (`server/routes/library.ts`) returns the title keys
@@ -37,11 +44,9 @@ build), and the `watchtower` container (it only watched Seerr).
   plus badge and title pages "In another library" with no Play link when the
   title is available but not in theirs; the green check stays while the list loads. Code: `src/hooks/useMyLibrary.ts`, `StatusBadgeMini`, `StatusBadge`,
   `TitleCard`.
-- **Library progress and Notify PVIBot.** Each add or removal gets one live
-  message that updates in place until it is done, failed, or still waiting
-  after 10 minutes, and the menu says where each library stands ("Adding
-  to William's Library...", "Retry ..."). For a failed, slow or unsaved
-  change the person can press Notify PVIBot. See below.
+- **Ask AI about a library change.** A fan-out change that failed or is still
+  waiting after 10 minutes gets "Ask AI to fix it" in the panel. See "Notify
+  PVIBot" below. The site calls PVIBot "AI" everywhere, as the TV app does.
 - **Problem reports go to PVIBot.** Every new "Report an Issue", a
   comment from its reporter, and a reopen is sent to PVIBot as a signed
   `seerr_issue` event (`server/lib/issueRelay.ts`, through `levacEvents.ts`;
@@ -49,13 +54,6 @@ build), and the `watchtower` container (it only watched Seerr).
   "PVIBot:" are never relayed. PVIBot answers with `seerr-issue-note <id>
   <comment|resolve> <base64 json>` on CT306 (`fork/seerr-issue-note`,
   installed by every deploy), so Seerr's own notifications tell the reporter.
-- **Request menu order and scrolling.** Libraries the title is already in go
-  last in the request menu, below a separator (`menuGroups` in
-  `fanoutOptions.ts`). `Common/ButtonWithDropdown` opens its menu with
-  `modal={false}` and a 75vh cap: Headless UI 2 menus lock page scrolling
-  by default, so a long menu that ran off the screen could not be reached.
-  This shared component is the likeliest place for an upstream merge
-  conflict.
 - **Request As picks the destination.** Each person's Radarr/Sonarr server,
   profile, root folder and tags come from their override rule. The request
   modal fills them in when an admin changes Request As, and the server applies
@@ -86,8 +84,10 @@ build), and the `watchtower` container (it only watched Seerr).
   finish is sent to PVIBot as `needs_james`, and each outcome is sent once
   (`user_setup_notice`). Code: `server/lib/userSetup.ts`, `server/routes/auth.ts`,
   `server/index.ts`.
-- **Quality profile.** A regular user's chosen profile is kept instead of
-  being replaced by their override rule (`server/entity/MediaRequest.ts`).
+- **Quality profile.** A profile picked in the request window is kept instead
+  of being replaced by the person's override rule
+  (`server/entity/MediaRequest.ts`). Only people with the advanced request
+  permission can pick one: since v3.5.2 Seerr's API ignores it from others.
 - API spec entries for the new endpoints (`seerr-api.yml`).
 - **Discover per person.** For anyone who doesn't manage requests, "Recently
   Added" lists what arrived in the Plex libraries they have (their own plus
@@ -98,23 +98,36 @@ build), and the `watchtower` container (it only watched Seerr).
   sharing from plex.tv's `shared_servers` list, cached; when Plex can't be
   reached a person sees only their own requests, never everyone's. Code:
   `server/lib/libraryAccess.ts`, used by `GET /media?sort=mediaAdded` and
-  `GET /request`. Titles they can't see can still be added to their library
-  with "Add to My Library" (the fan-out above).
-- **Real progress on requests.** Seerr's own status says "Processing" for weeks
-  on most family requests. The Media Pipeline service (CT326) knows the real
-  step, so request cards, the Requests page and the movie and TV pages show
-  its plain-English line, a progress bar with speed while downloading or
-  copying, "Expected <date>" for titles not out yet, the problem when there
-  is one and PVIBot's latest note. Nothing is shown for finished, declined,
-  not yet approved or unknown requests. Config:
-  ${'$'}{CONFIG_DIRECTORY}/levac-pipeline.json = {"url": "...", "key": "..."};
-  no file, no extra UI. GET /api/v1/pipeline returns the open requests the
-  caller may see (own, plus libraries they can see, same rule as the request
-  list), from one pipeline fetch shared and cached for 10 seconds (last good
-  copy for 5 minutes if it is down). The page refreshes every 10 seconds
-  while something is moving, every minute otherwise. Code:
-  server/lib/pipelineStatus.ts, server/routes/pipeline.ts,
-  src/components/PipelineStatus/.
+  `GET /request`. People who don't manage requests can only copy titles from
+  libraries they can see.
+- **Media pipeline controls.** The same tracker and controls as the Levac TV
+  app. Seerr's own status says "Processing" for weeks on most requests; the
+  Media Pipeline service knows the real step.
+  - Title pages show, for each open request the person may see, the five
+    steps with their times, live percent, speed and time left, MediaForge's
+    step, the whole problem text, what the AI is doing and its notes, and the
+    history. It refreshes every 5 seconds while something moves or the AI is
+    at work.
+  - Buttons: Check again, Ask AI, Choose a download (sortable, confirmed),
+    Cancel request (confirmed; only until the download is done). Shows also
+    get Choose episodes, Download next episode, Get all of season N when only
+    packs exist, and Track / Stop tracking.
+  - Request cards and the Requests page show the step, the problem and the AI's
+    state with a quick menu, and the page has a "Stuck" filter
+    (`GET /request?filter=stuck`).
+  - Config: `levac-pipeline.json` in the config directory,
+    `{"url": "...", "key": "...", "controlKey": "..."}`. No file: none of this
+    shows. No `controlKey`, or a pipeline without `GET /api/capabilities`:
+    the status shows and the buttons don't. Each button also needs its action
+    in the capabilities list. Neither key ever reaches the browser.
+  - The pipeline trusts the key completely, so this server decides who may do
+    what, on every route (`server/lib/pipelineControl.ts`): see "Who may do
+    what" below.
+  - Code: `server/routes/pipeline.ts`, `server/lib/pipelineClient.ts` (every
+    call to the pipeline), `pipelineControl.ts`, `showEpisodes.ts`,
+    `titleLibraries.ts`, `pipelineStatus.ts`; `src/components/MediaPipeline/`
+    and `src/components/PipelineStatus/` (cards). Upstream files only get a
+    line or two each.
 - **Levac TV branding.** `logo_stacked.svg` (login, setup, password reset)
   and `logo_full.svg` (sidebar) are the wordmark from the Levac TV app's
   "Who's watching?" screen (LevacTV `ProfilesScreen.kt`, `Wordmark()`):
@@ -129,7 +142,34 @@ build), and the `watchtower` container (it only watched Seerr).
   case upstream added a new size. The background poster rotation is
   upstream's and untouched. These files reach the image because `build.sh`
   bundles `public/` and the Dockerfile copies it over upstream's.
-- **Ask to turn on notifications.** Right after a successful request or `Add to My Library`, a small prompt offers to turn on Web Push for this device (reusing upstream's `pushSubscriptionHelpers`). It shows only when push is supported, permission is undecided and the device has no subscription, and `Not now` hides it for 30 days. If permission is already granted it subscribes quietly. On iPhone/iPad outside the Home Screen app it explains how to add the site instead. A response interceptor spots the successful requests, so the request modals are untouched. Code: `src/components/NotifyPrompt/` (`decide.ts` holds the tested decision), mounted in `Layout`.
+- **Ask to turn on notifications.** Right after a successful request or `Copy to my library`, a small prompt offers to turn on Web Push for this device (reusing upstream's `pushSubscriptionHelpers`). It shows only when push is supported, permission is undecided and the device has no subscription, and `Not now` hides it for 30 days. If permission is already granted it subscribes quietly. On iPhone/iPad outside the Home Screen app it explains how to add the site instead. A response interceptor spots the successful requests, so the request modals are untouched. Code: `src/components/NotifyPrompt/` (`decide.ts` holds the tested decision), mounted in `Layout`.
+
+## Who may do what
+
+| Action | Who |
+| --- | --- |
+| See a request's progress | whoever can see the request |
+| Check again, Ask AI | whoever can see the request |
+| Choose a download | the requester or a request manager, if their requests of that type are auto-approved; approved requests only |
+| Cancel request | the requester or a request manager |
+| Ask for seasons or episodes | the same permission, quota and approval as the Request button |
+| Track / Stop tracking | a request manager, or the owner of the library the show is in |
+| Copy in, take out | their own library; any library for a request manager |
+| Delete the last copy | a request manager |
+
+- "Request manager" is Seerr's Manage Requests permission (admins have it).
+  The user always comes from the session; only a request manager can name
+  somebody else.
+- A season that still needs approval can only be asked for whole. The pipeline
+  starts on single episodes without looking at Seerr's approval, so it is never
+  told about a season nobody approved.
+- Delete reads who has the title again at that moment. It refuses when that
+  can't be read, or when the answer changed since the person confirmed (a copy
+  that became the last one).
+- A download can only be picked from that request's own search, for 10 minutes.
+- People can't rename themselves to somebody else's library owner; an admin
+  can still do it.
+- Each action is logged with who did it (label `Pipeline Control`).
 
 ## Notify PVIBot
 

@@ -436,7 +436,7 @@ const RequestItem = ({ request, revalidateList }: RequestItemProps) => {
           setShowEditModal(false);
         }}
       />
-      <div className="relative flex w-full flex-col justify-between overflow-hidden rounded-xl bg-gray-800 py-2 text-gray-400 shadow-md ring-1 ring-gray-700 xl:h-28 xl:flex-row">
+      <div className="relative flex w-full flex-col justify-between overflow-hidden rounded-xl bg-gray-800 py-2 text-gray-400 shadow-md ring-1 ring-gray-700 xl:min-h-28 xl:flex-row">
         {title.backdropPath && (
           <div className="absolute inset-0 z-0 w-full bg-cover bg-center xl:w-2/3">
             <CachedImage
@@ -564,7 +564,13 @@ const RequestItem = ({ request, revalidateList }: RequestItemProps) => {
               )}
             </div>
             {/* Levac fork: real progress from the Media Pipeline */}
-            <PipelineStatus requestId={requestData.id} />
+            <PipelineStatus
+              requestId={requestData.id}
+              type={requestData.type}
+              title={isMovie(title) ? title.title : title.name}
+              // On a phone this column runs past the card's edge.
+              className="mr-4 sm:mr-0 xl:mr-4"
+            />
             <div className="card-field">
               {hasPermission(
                 [Permission.MANAGE_REQUESTS, Permission.REQUEST_VIEW],

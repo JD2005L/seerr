@@ -706,7 +706,7 @@ export async function requestFanoutHelp(
   const config = notifyConfig();
   if (!config) {
     status = 'send_failed';
-    sendError = 'Notify PVIBot is not set up on this server.';
+    sendError = 'Asking the AI is not set up on this server.';
   } else {
     try {
       await axios.post(
@@ -723,7 +723,7 @@ export async function requestFanoutHelp(
       );
     } catch (e) {
       status = 'send_failed';
-      sendError = 'PVIBot could not be reached.';
+      sendError = 'The AI could not be reached.';
       logger.warn('Notify PVIBot failed', {
         label: 'Fan-out',
         helpId,

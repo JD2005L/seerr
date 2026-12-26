@@ -260,7 +260,6 @@ export function pipelineApp() {
       // eslint-disable-next-line @typescript-eslint/no-unused-vars
       _next: express.NextFunction
     ) => {
-      if (!err.status) console.error(err);
       res.status(err.status ?? 500).json({ message: err.message });
     }
   );

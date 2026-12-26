@@ -164,12 +164,17 @@ const NotifyPrompt = () => {
       const { method, url, data } = response.config;
       if (method?.toLowerCase() === 'post' && url) {
         const path = url.split('?')[0];
-        if (path === '/api/v1/request') {
+        if (
+          path === '/api/v1/request' ||
+          /^\/api\/v1\/pipeline\/title\/tv\/\d+\/episodes$/.test(path)
+        ) {
           requestNotifyPrompt();
-        } else if (path === '/api/v1/request/fanout') {
+        } else if (
+          /^\/api\/v1\/pipeline\/title\/(movie|tv)\/\d+\/libraries$/.test(path)
+        ) {
           try {
             const body = typeof data === 'string' ? JSON.parse(data) : data;
-            if (body?.desiredState === 'present' && !body?.owner) {
+            if (body?.want === 'add' && !body?.owners) {
               requestNotifyPrompt();
             }
           } catch {

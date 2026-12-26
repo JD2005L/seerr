@@ -3,6 +3,7 @@ import Header from '@app/components/Common/Header';
 import LoadingSpinner from '@app/components/Common/LoadingSpinner';
 import PageTitle from '@app/components/Common/PageTitle';
 import Tooltip from '@app/components/Common/Tooltip';
+import { usePipelineAvailable } from '@app/components/PipelineStatus'; // Levac fork
 import RequestItem from '@app/components/RequestList/RequestItem';
 import { useUpdateQueryParams } from '@app/hooks/useUpdateQueryParams';
 import { Permission, useUser } from '@app/hooks/useUser';
@@ -33,6 +34,7 @@ const messages = defineMessages('components.RequestList', {
   sortDirection: 'Toggle Sort Direction',
   unableToConnect:
     'Unable to connect to {services}. Some information may be unavailable.',
+  stuck: 'Stuck',
 });
 
 enum Filter {
@@ -45,6 +47,7 @@ enum Filter {
   FAILED = 'failed',
   DELETED = 'deleted',
   COMPLETED = 'completed',
+  STUCK = 'stuck', // Levac fork
 }
 
 type Sort = 'added' | 'modified';
@@ -67,6 +70,7 @@ const RequestList = () => {
     useState<SortDirection>('desc');
   const [currentPageSize, setCurrentPageSize] = useState<number>(10);
 
+  const pipelineAvailable = usePipelineAvailable(); // Levac fork
   const page = router.query.page ? Number(router.query.page) : 1;
   const pageIndex = page - 1;
   const updateQueryParams = useUpdateQueryParams({ page: page.toString() });
@@ -242,6 +246,12 @@ const RequestList = () => {
               <option value="deleted">
                 {intl.formatMessage(globalMessages.deleted)}
               </option>
+              {/* Levac fork */}
+              {(pipelineAvailable || currentFilter === Filter.STUCK) && (
+                <option value="stuck">
+                  {intl.formatMessage(messages.stuck)}
+                </option>
+              )}
             </select>
           </div>
           <div className="mb-2 flex flex-grow sm:mb-0 lg:flex-grow-0">

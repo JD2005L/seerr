@@ -240,7 +240,7 @@ describe('the tracker on a title page', () => {
     };
     const investigating = { hermes: { state: 'investigating' } };
     assert.equal(await ask(investigating), null);
-    assert.equal(await ask({ hermes: { state: 'needs_human' } }), null);
+    assert.equal(await ask({ hermes: { state: 'needs_james' } }), null);
     assert.equal(await ask({ hermes: { state: 'resolved' } }), 'again');
     assert.equal(await ask({ hermesTold: true }), 'again');
     assert.equal(
