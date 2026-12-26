@@ -315,6 +315,24 @@ export async function libraryIndex(): Promise<LibraryIndex | null> {
   );
 }
 
+/**
+ * The same, read from Plex now: libraryIndex may answer with a list up to a day
+ * old, which is no basis for taking a copy out. Null when Plex can't be read.
+ */
+export async function freshLibraryIndex(): Promise<LibraryIndex | null> {
+  try {
+    const value = await librarySources.loadIndex();
+    indexCache = { value, at: Date.now() / 1000 };
+    return value;
+  } catch (e) {
+    logger.warn(
+      `Library access: could not read the Plex libraries: ${(e as Error)?.message}`,
+      { label: 'Library Access' }
+    );
+    return null;
+  }
+}
+
 export async function sharedSections(): Promise<SharedSections | null> {
   return cached(
     () => sharedCache,

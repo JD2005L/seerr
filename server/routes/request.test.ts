@@ -2019,36 +2019,42 @@ describe('DELETE /request/:requestId, orphaned season status reset', () => {
 
 describe('per-owner library fan-out', () => {
   // A title can only be copied from a library the person can see: these are in
-  // the demo user's own.
+  // the demo user's own. A friend has them too, so the demo user's copy isn't
+  // the last one and can be taken out.
   const originals = { ...librarySources };
   beforeEach(() => {
     librarySources.loadIndex = async () => ({
       sections: [
         { key: '1', owner: 'demo' },
         { key: '2', owner: 'demo' },
+        { key: '3', owner: 'friend' },
+        { key: '4', owner: 'friend' },
       ],
       entries: [
-        ...[999123, 998822, 999124, 999127, 987654, 87234, 87777].map(
+        ['1', '2'],
+        ['3', '4'],
+      ].flatMap(([movies, shows]) => [
+        ...[999123, 998822, 999124, 999125, 999127, 987654, 87234, 87777].map(
           (tmdbId) => ({
-            section: '1',
+            section: movies,
             type: MediaType.MOVIE,
             tmdbId,
             addedAt: 1,
           })
         ),
         ...[999123, 998821, 999125].map((tmdbId) => ({
-          section: '2',
+          section: shows,
           type: MediaType.TV,
           tmdbId,
           addedAt: 1,
         })),
         ...[998821, 765432].map((tvdbId) => ({
-          section: '2',
+          section: shows,
           type: MediaType.TV,
           tvdbId,
           addedAt: 1,
         })),
-      ],
+      ]),
     });
     librarySources.loadShared = async () => new Map();
     resetLibraryAccessCache();
@@ -2502,7 +2508,7 @@ describe('per-owner library fan-out', () => {
     );
     const removal = await demo
       .post('/request/fanout')
-      .send({ mediaType: 'tv', tvdbId: 765432 });
+      .send({ mediaType: 'tv', tmdbId: 765431, tvdbId: 765432 });
     assert.strictEqual(removal.status, 200);
     assert.strictEqual(removal.body.status, 'remove_pending');
     assert.strictEqual(

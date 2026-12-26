@@ -7034,6 +7034,9 @@ paths:
           description: The pipeline could not be reached, or its data could not be read
     post:
       summary: Copy a title into libraries, or take it out
+      description: >-
+        Taking out never touches the last copy. That one only goes through the
+        title's delete endpoint.
       tags: [request]
       parameters:
         - in: path

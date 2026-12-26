@@ -332,7 +332,13 @@ const Libraries = ({
                   const state = refused[l.owner]
                     ? { text: refused[l.owner], tone: 'red' as const }
                     : libraryState(l);
-                  const armed = confirm?.owner === l.owner ? confirm : null;
+                  // Gone again when it can't be done any more, such as when
+                  // the other copy went and this became the last one.
+                  const armed =
+                    confirm?.owner === l.owner &&
+                    (confirm.how === 'remove' ? l.canRemove : l.canDelete)
+                      ? confirm
+                      : null;
                   const label = l.mine
                     ? intl.formatMessage(messages.yours, { name: l.label })
                     : libraryName(l);

@@ -3,7 +3,8 @@
 //
 //   see            your own library and the ones libraryAccess lets you see
 //   copy, take out your own library, or anyone's with MANAGE_REQUESTS; to copy
-//                  a title in, it has to be in a library you can see
+//                  a title in, it has to be in a library you can see; the last
+//                  copy is never taken out, only deleted
 //   delete         the same libraries, but the last copy (its files go for
 //                  good) only with MANAGE_REQUESTS
 //   track          MANAGE_REQUESTS, or the owner of a library the show is in
@@ -27,11 +28,13 @@ import type {
 import {
   FanoutError,
   currentOwner,
+  fanoutStatus,
   libraryLedger,
   normalizeOwner,
   toggleFanout,
 } from '@server/lib/fanout';
 import {
+  freshLibraryIndex,
   libraryAccess,
   libraryIndex,
   titleKeys,
@@ -70,41 +73,52 @@ const lockKey = (type: MediaType, tmdbId: number) => `${type}:${tmdbId}`;
 
 const SETTLING_MS = 10 * 60_000;
 const ONLY_COPY = "It's the only copy on Plex.";
+const NOBODY: ReadonlySet<string> = new Set();
 
 // ---------------------------------------------------------------- reading
+
+interface Holding {
+  lines: Line[];
+  /** False when the list doesn't add up: more, or fewer, copies than it names. */
+  complete: boolean;
+}
 
 async function pipelineLines(
   type: MediaType,
   tmdbId: number,
   fresh: boolean
-): Promise<Line[]> {
+): Promise<Holding> {
   const res = await pipelineClient.libraries(type, tmdbId, fresh);
   if (!Array.isArray(res?.libraries))
     throw new PipelineError(503, "Couldn't read the libraries. Try again.");
-  return res.libraries
+  const lines = res.libraries
     .filter((l) => typeof l?.owner === 'string' && l.owner)
-    .map((l) => ({
-      owner: normalizeOwner(l.owner),
-      label: l.label || ownerLabel(l.owner),
-      has: l.has === true,
-      state:
-        l.state === 'adding' || l.state === 'removing' || l.state === 'failed'
-          ? l.state
-          : 'none',
-      note: plainText(l.note),
-      canAdd: !!l.canAdd,
-      canRemove: !!l.canRemove,
-      why: plainText(l.why),
-    }));
+    .map(
+      (l): Line => ({
+        owner: normalizeOwner(l.owner),
+        label: l.label || ownerLabel(l.owner),
+        has: l.has === true,
+        state:
+          l.state === 'adding' || l.state === 'removing' || l.state === 'failed'
+            ? l.state
+            : 'none',
+        note: plainText(l.note),
+        canAdd: !!l.canAdd,
+        canRemove: !!l.canRemove,
+        why: plainText(l.why),
+      })
+    );
+  return { lines, complete: res.copies === lines.filter((l) => l.has).length };
 }
 
 /** The same list without the pipeline: Plex for who has it, the ledger for what's under way. */
 async function ownLines(
   type: MediaType,
   tmdbId: number,
-  ledger: Ledger
+  ledger: Ledger,
+  fresh: boolean
 ): Promise<Line[]> {
-  const index = await libraryIndex();
+  const index = await (fresh ? freshLibraryIndex() : libraryIndex());
   if (!index)
     throw new PipelineError(
       503,
@@ -185,9 +199,19 @@ function toJob(raw: RawDeleteJob | null): TitleDeleteJob | null {
 const canSee = (access: LibraryAccess | null, owner: string) =>
   !access || access.owners.has(owner);
 
-/** Another library that will still have its copy once this one is gone. */
-const keepers = (lines: Line[], owner: string) =>
-  lines.filter((l) => l.has && l.owner !== owner && l.state !== 'removing');
+/**
+ * The libraries that will still have their copy once this one is gone: not the
+ * ones on their way out, and not those in [gone], which the list doesn't show yet.
+ */
+const keepers = (
+  lines: Line[],
+  owner: string,
+  gone: ReadonlySet<string> = NOBODY
+) =>
+  lines.filter(
+    (l) =>
+      l.has && l.owner !== owner && l.state !== 'removing' && !gone.has(l.owner)
+  );
 
 const heldWhereVisible = (lines: Line[], access: LibraryAccess | null) =>
   lines.some((l) => l.has && canSee(access, l.owner));
@@ -202,15 +226,20 @@ function helpFor(row: LedgerRow | undefined): TitleLibrary['help'] {
   };
 }
 
-async function linesFor(type: MediaType, tmdbId: number, fresh: boolean) {
+async function linesFor(
+  type: MediaType,
+  tmdbId: number,
+  fresh: boolean,
+  tvdbId: number | null = null
+) {
   const [can, ledger] = await Promise.all([
     pipelineActions(),
-    libraryLedger(type, tmdbId, null),
+    libraryLedger(type, tmdbId, tvdbId),
   ]);
-  const lines = can.has('libraries')
+  const holding: Holding = can.has('libraries')
     ? await pipelineLines(type, tmdbId, fresh)
-    : await ownLines(type, tmdbId, ledger);
-  return { can, ledger, lines };
+    : { lines: await ownLines(type, tmdbId, ledger, fresh), complete: true };
+  return { can, ledger, ...holding };
 }
 
 function viewFor(
@@ -224,8 +253,11 @@ function viewFor(
   const self = currentOwner(user);
   const manager = managesRequests(user);
   const visible = heldWhereVisible(lines, access);
+  const deleting = job?.state === 'deleting';
+  // The ledger can take a few minutes to show the copy being deleted as such.
+  const gone = new Set(deleting && job?.owner ? [job.owner] : []);
   const moving =
-    job?.state === 'deleting' ||
+    deleting ||
     lines.some((l) => l.state === 'adding' || l.state === 'removing');
   return {
     libraries: lines
@@ -238,7 +270,7 @@ function viewFor(
       .map((l) => {
         const mine = l.owner === self;
         const theirs = manager || mine;
-        const lastCopy = l.has && keepers(lines, l.owner).length === 0;
+        const lastCopy = l.has && keepers(lines, l.owner, gone).length === 0;
         const row = theirs
           ? ledger.owners.find((o) => o.owner === l.owner)
           : undefined;
@@ -247,9 +279,9 @@ function viewFor(
           ...l,
           mine,
           note: theirs ? l.note : null,
-          why: theirs ? l.why : null,
+          why: theirs ? (l.why ?? (lastCopy ? ONLY_COPY : null)) : null,
           canAdd: theirs && l.canAdd && (manager || visible),
-          canRemove: theirs && l.canRemove,
+          canRemove: theirs && l.canRemove && !lastCopy && !deleting,
           canDelete:
             theirs &&
             l.has &&
@@ -324,6 +356,64 @@ function targetOwner(user: User, requested?: string): string {
   return owner;
 }
 
+const OTHER_DELETE =
+  "Another library's copy is being deleted right now. Try again in a few minutes.";
+const CANT_CHECK =
+  "Couldn't check who else has it, so nothing was taken out. Try again in a moment.";
+
+/** The delete under way for a title, or null. Throws when that can't be read. */
+async function runningDelete(
+  type: MediaType,
+  tmdbId: number
+): Promise<TitleDeleteJob | null> {
+  const job = toJob(await pipelineClient.deleteJob(type, tmdbId));
+  return job?.state === 'deleting' ? job : null;
+}
+
+/**
+ * Why no copy of a title may be taken out right now, or null. A copy being
+ * deleted still looks like one that stays until the ledger says otherwise, so
+ * ask after reading [complete]'s list: a delete that began meanwhile shows here.
+ */
+async function removalsOnHold(
+  type: MediaType,
+  tmdbId: number,
+  complete: boolean
+): Promise<string | null> {
+  if (!complete) return CANT_CHECK;
+  try {
+    return (await runningDelete(type, tmdbId))
+      ? 'A copy of it is being deleted right now. Try again in a few minutes.'
+      : null;
+  } catch {
+    return CANT_CHECK;
+  }
+}
+
+/**
+ * Taking out never touches the last copy, whoever asks. That is deleteTitle's,
+ * which wants a request manager who was told that the files go.
+ */
+function refuseLastCopy(
+  user: User,
+  lines: Line[],
+  owner: string,
+  gone: ReadonlySet<string> = NOBODY
+): void {
+  if (!lines.some((l) => l.owner === owner && l.has))
+    throw new PipelineError(409, "It isn't in that library.");
+  if (keepers(lines, owner, gone).length) return;
+  throw managesRequests(user)
+    ? new PipelineError(
+        409,
+        "It's the only copy, so its files would go too. Delete it instead if that's what you want."
+      )
+    : new PipelineError(
+        403,
+        "It's the only copy, so its files would be deleted for good. Only someone who manages requests can do that."
+      );
+}
+
 export interface LibraryChange {
   owner: string;
   /** Why it didn't work, or null. */
@@ -342,7 +432,7 @@ export async function changeLibraries(
     ? [...new Set(requested.map((o) => targetOwner(user, o)))]
     : [targetOwner(user)];
   return titleLock.dispatch(lockKey(type, tmdbId), async () => {
-    const [access, { can, lines }] = await Promise.all([
+    const [access, { can, lines, complete }] = await Promise.all([
       libraryAccess(user),
       linesFor(type, tmdbId, true),
     ]);
@@ -352,14 +442,29 @@ export async function changeLibraries(
       !heldWhereVisible(lines, access)
     )
       throw new PipelineError(403, "It isn't in a library you can see.");
+    const onHold =
+      want === 'remove' ? await removalsOnHold(type, tmdbId, complete) : null;
+    // Taken out by this call; [lines] is from before it.
+    const gone = new Set<string>();
     const results: LibraryChange[] = [];
     for (const owner of owners) {
       let error: string | null = null;
       try {
+        if (want === 'remove') {
+          if (onHold) throw new PipelineError(409, onHold);
+          refuseLastCopy(user, lines, owner, gone);
+          gone.add(owner);
+        }
         if (can.has('libraries'))
           await pipelineClient.changeLibrary(type, tmdbId, owner, want);
         else await askWorker(user, type, tmdbId, owner, want, lines);
       } catch (e) {
+        // Refused outright, so still there. After a timeout it may be going.
+        if (
+          (e instanceof PipelineError || e instanceof FanoutError) &&
+          e.status < 500
+        )
+          gone.delete(owner);
         if (!(e instanceof PipelineError || e instanceof FanoutError)) {
           logger.error(`Library change failed: ${(e as Error)?.message}`, {
             label: 'Pipeline Control',
@@ -414,6 +519,48 @@ async function askWorker(
 }
 
 /**
+ * POST /request/fanout: the older way to add or take out a copy, which the
+ * pipeline still uses. The last-copy rule holds here too, except for request
+ * managers: the pipeline calls this with the admin key while it changes or
+ * deletes a copy itself, so for them it neither checks nor waits for the lock.
+ */
+export async function toggleLibrary(
+  user: User,
+  requested: string | undefined,
+  type: MediaType,
+  tmdbId: number | null,
+  tvdbId: number | null,
+  desiredState?: 'present' | 'absent'
+) {
+  const toggle = () =>
+    toggleFanout(user, requested, type, tmdbId, tvdbId, desiredState);
+  if (managesRequests(user)) return toggle();
+  const owner = targetOwner(user, requested);
+  const known = (await libraryLedger(type, tmdbId, tvdbId)).tmdbId;
+  return titleLock.dispatch(
+    known ? lockKey(type, known) : `${type}:tvdb:${tvdbId}`,
+    async () => {
+      const was = await fanoutStatus(user, owner, type, tmdbId, tvdbId);
+      // Without a desiredState it's a toggle, and after a failure a retry.
+      const wants =
+        desiredState ??
+        (was.status === 'fulfilled' ||
+        (was.status === 'error' && was.desiredState === 'absent')
+          ? 'absent'
+          : 'present');
+      if (wants === 'absent' && was.status !== 'missing') {
+        if (!known) throw new PipelineError(409, CANT_CHECK);
+        const { lines, complete } = await linesFor(type, known, true, tvdbId);
+        const onHold = await removalsOnHold(type, known, complete);
+        if (onHold) throw new PipelineError(409, onHold);
+        refuseLastCopy(user, lines, owner);
+      }
+      return toggle();
+    }
+  );
+}
+
+/**
  * Deletes one library's copy. Who else keeps it is read from Plex at this
  * moment: [whole] is what the person was told and agreed to, and if that is no
  * longer true, or can't be read, nothing is deleted.
@@ -428,27 +575,25 @@ export async function deleteTitle(
   const owner = targetOwner(user, requested);
   await requireAction('delete', 'libraries');
   return titleLock.dispatch(lockKey(type, tmdbId), async () => {
-    let raw;
+    let lines: Line[] | null = null;
+    let running: TitleDeleteJob | null = null;
     try {
-      raw = await pipelineClient.libraries(type, tmdbId, true);
+      const holding = await pipelineLines(type, tmdbId, true);
+      running = await runningDelete(type, tmdbId);
+      if (holding.complete) lines = holding.lines;
     } catch {
-      raw = null;
+      lines = null;
     }
-    const held = Array.isArray(raw?.libraries)
-      ? raw.libraries.filter((l) => l?.has === true && l.owner)
-      : null;
-    // "copies" counts every library holding it; if the list says otherwise, it isn't complete.
-    if (!held || raw?.copies !== held.length)
+    if (!lines)
       throw new PipelineError(
         503,
         "Couldn't check who else has it, so nothing was deleted. Try again in a moment."
       );
-    const here = held.find((l) => normalizeOwner(l.owner) === owner);
-    if (!here)
+    if (running && running.owner !== owner)
+      throw new PipelineError(409, OTHER_DELETE);
+    if (!lines.some((l) => l.has && l.owner === owner))
       throw new PipelineError(409, "It isn't in that library any more.");
-    const last = !held.some(
-      (l) => normalizeOwner(l.owner) !== owner && l.state !== 'removing'
-    );
+    const last = !keepers(lines, owner).length;
     if (last && !managesRequests(user))
       throw new PipelineError(
         403,
@@ -470,10 +615,7 @@ export async function deleteTitle(
     indexCache = null;
     if (!job) throw new PipelineError(503, "Couldn't delete it. Try again.");
     if (job.owner && job.owner !== owner)
-      throw new PipelineError(
-        409,
-        "Another library's copy is being deleted right now. Try again in a few minutes."
-      );
+      throw new PipelineError(409, OTHER_DELETE);
     if (job.whole && !last)
       logger.error('The pipeline is deleting the files of a title others had', {
         label: 'Pipeline Control',
@@ -533,7 +675,7 @@ export async function setShowFollow(
   follow: boolean
 ): Promise<FollowState> {
   await requireAction('follow', 'libraries');
-  const lines = await pipelineLines(MediaType.TV, tmdbId, false);
+  const { lines } = await pipelineLines(MediaType.TV, tmdbId, false);
   const self = currentOwner(user);
   const mine = lines.some((l) => l.has && l.owner === self);
   if (!mine && !managesRequests(user))

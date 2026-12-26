@@ -154,7 +154,7 @@ build), and the `watchtower` container (it only watched Seerr).
 | Cancel request | the requester or a request manager |
 | Ask for seasons or episodes | the same permission, quota and approval as the Request button |
 | Track / Stop tracking | a request manager, or the owner of the library the show is in |
-| Copy in, take out | their own library; any library for a request manager |
+| Copy in, take out | their own library; any library for a request manager. Never the last copy |
 | Delete the last copy | a request manager |
 
 - "Request manager" is Seerr's Manage Requests permission (admins have it).
@@ -163,9 +163,15 @@ build), and the `watchtower` container (it only watched Seerr).
 - A season that still needs approval can only be asked for whole. The pipeline
   starts on single episodes without looking at Seerr's approval, so it is never
   told about a season nobody approved.
-- Delete reads who has the title again at that moment. It refuses when that
-  can't be read, or when the answer changed since the person confirmed (a copy
-  that became the last one).
+- Taking out and deleting read who has the title again at that moment, and
+  refuse when that can't be read or another copy is being deleted. A copy on
+  its way out doesn't count as one that stays. Taking out always leaves a copy,
+  whoever asks and however many libraries are named; the last one only goes
+  through Delete, which also refuses when the answer changed since the person
+  confirmed.
+- `POST /request/fanout` holds everybody but request managers to the same rule.
+  Managers pass because the pipeline calls it with the admin key while it takes
+  out or deletes a copy itself.
 - A download can only be picked from that request's own search, for 10 minutes.
 - People can't rename themselves to somebody else's library owner; an admin
   can still do it.

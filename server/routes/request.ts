@@ -33,13 +33,13 @@ import {
   parseMediaType,
   requestFanoutHelp,
   resolveOwner,
-  toggleFanout,
 } from '@server/lib/fanout';
 import { libraryAccess, requestOwnerPatterns } from '@server/lib/libraryAccess';
 import { Permission } from '@server/lib/permissions';
+import { PipelineError } from '@server/lib/pipelineClient'; // Levac fork
 import { stuckRequestIds } from '@server/lib/pipelineStatus'; // Levac fork
 import { getSettings } from '@server/lib/settings';
-import { maySeeTitle } from '@server/lib/titleLibraries'; // Levac fork
+import { maySeeTitle, toggleLibrary } from '@server/lib/titleLibraries'; // Levac fork
 import logger from '@server/logger';
 import { isAuthenticated } from '@server/middleware/auth';
 import requestLock, {
@@ -57,15 +57,15 @@ const fanoutFailure = (
   error: unknown,
   next: (error: { status: number; message: string }) => void
 ) => {
-  if (!(error instanceof FanoutError))
+  const known = error instanceof FanoutError || error instanceof PipelineError;
+  if (!known)
     logger.error('Fan-out request failed', {
       label: 'Fan-out',
       errorMessage: (error as Error)?.message ?? String(error),
     });
-  const failure =
-    error instanceof FanoutError
-      ? error
-      : new FanoutError(500, 'Unable to process fan-out request.');
+  const failure = known
+    ? error
+    : new FanoutError(500, 'Unable to process fan-out request.');
   next({ status: failure.status, message: failure.message });
 };
 
@@ -139,8 +139,8 @@ requestRoutes.post('/fanout', async (req, res, next) => {
     )
       throw new FanoutError(403, "It isn't in a library you can see.");
     return res.json(
-      await toggleFanout(
-        req.user,
+      await toggleLibrary(
+        req.user as User,
         req.body.owner,
         type,
         tmdbId,

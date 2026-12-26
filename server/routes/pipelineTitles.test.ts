@@ -18,6 +18,7 @@ import { Permission } from '@server/lib/permissions';
 import { pipelineSources } from '@server/lib/pipelineStatus';
 import { setupTestDb } from '@server/test/db';
 import {
+  CONTROL_KEY,
   READ_KEY,
   plexHas,
   seedMedia,
@@ -242,6 +243,153 @@ describe('copying and taking out', () => {
   });
 });
 
+describe('taking out, and the last copy', () => {
+  const POST = `POST /api/libraries/tv/${SHOW}`;
+  const JOB = `GET /api/title/tv/${SHOW}/delete`;
+  const takeOut = async (who: User, owners?: string[]) => {
+    const res = await post(who, LIBRARIES, { want: 'remove', owners });
+    assert.equal(res.status, 200, res.text);
+    return Object.fromEntries(
+      res.body.results.map((r: { owner: string; error: string | null }) => [
+        r.owner,
+        r.error,
+      ])
+    ) as Record<string, string | null>;
+  };
+
+  it('takes out a copy while another library keeps its own', async () => {
+    held(['sam', 'robin']);
+    assert.equal((await libs(people.sam)).sam.canRemove, true);
+    assert.deepEqual(await takeOut(people.sam), { sam: null });
+    assert.deepEqual(fake.sent(POST), [{ owner: 'sam', want: 'remove' }]);
+    // Read afresh, not from what the page saw.
+    assert.ok(
+      fake.calls.some((c) => c.path === `/api/libraries/tv/${SHOW}?fresh=1`)
+    );
+  });
+
+  it('never takes out the only copy, not even for a manager', async () => {
+    // Even if the pipeline says it can be.
+    held(['sam'], { sam: { canRemove: true } });
+    for (const who of [people.sam, people.jo]) {
+      const { sam } = await libs(who);
+      assert.equal(sam.canRemove, false);
+      assert.equal(sam.lastCopy, true);
+      assert.match((await takeOut(who, ['sam'])).sam ?? '', /only copy/);
+    }
+    assert.deepEqual(fake.did(), []);
+  });
+
+  it("doesn't count a copy that is on its way out", async () => {
+    // The pipeline does count it, and offers to take out the other one too.
+    held(['sam', 'robin'], {
+      robin: { state: 'removing', canRemove: false },
+      sam: { canRemove: true },
+    });
+    const { sam } = await libs(people.sam);
+    assert.equal(sam.canRemove, false);
+    assert.equal(sam.lastCopy, true);
+    assert.match((await takeOut(people.sam)).sam ?? '', /only copy/);
+    assert.match((await takeOut(people.jo, ['sam'])).sam ?? '', /only copy/);
+    assert.deepEqual(fake.did(), []);
+  });
+
+  it('waits while a copy is being deleted, before the ledger shows it', async () => {
+    held(['sam', 'robin', 'casey']);
+    fake.on(JOB, [200, { state: 'deleting', whole: false, owner: 'robin' }]);
+    for (const l of Object.values(await libs(people.jo)))
+      assert.equal(l.canRemove, false, l.owner);
+    for (const who of [people.sam, people.jo])
+      assert.match(
+        (await takeOut(who, ['sam'])).sam ?? '',
+        /being deleted right now/
+      );
+    // With only the two of them, Sam's is the last one already.
+    held(['sam', 'robin']);
+    assert.equal((await libs(people.sam)).sam.lastCopy, true);
+    assert.equal((await libs(people.jo)).sam.lastCopy, true);
+    assert.ok((await takeOut(people.sam)).sam);
+    assert.deepEqual(fake.did(), []);
+    // One that has ended holds nothing up.
+    fake.on(JOB, [200, { state: 'failed', whole: false, owner: 'robin' }]);
+    assert.deepEqual(await takeOut(people.sam), { sam: null });
+  });
+
+  it("refuses when it can't be sure who has it", async () => {
+    held(['sam', 'robin']);
+    fake.on(JOB, [500, {}]);
+    assert.match((await takeOut(people.sam)).sam ?? '', /nothing was taken/);
+    fake.on(JOB, [404, { error: 'not deleting' }]);
+    // It counts fewer copies than it lists.
+    held(['sam', 'robin'], {}, 1);
+    assert.match((await takeOut(people.sam)).sam ?? '', /nothing was taken/);
+    fake.on(`GET /api/libraries/tv/${SHOW}`, [500, {}]);
+    const res = await post(people.sam, LIBRARIES, { want: 'remove' });
+    assert.equal(res.status, 503);
+    assert.deepEqual(fake.did(), []);
+  });
+
+  it('leaves one copy when a call names every library that has it', async () => {
+    held(['sam', 'robin', 'casey']);
+    const all = await takeOut(people.jo, ['sam', 'robin', 'casey']);
+    assert.equal(all.sam, null);
+    assert.equal(all.robin, null);
+    assert.match(all.casey ?? '', /only copy/);
+    assert.deepEqual(fake.sent(POST), [
+      { owner: 'sam', want: 'remove' },
+      { owner: 'robin', want: 'remove' },
+    ]);
+  });
+
+  it('counts a copy it could not take out, unless that may still go through', async () => {
+    held(['sam', 'robin']);
+    const samGets = (reply: [number, unknown]) =>
+      fake.on(POST, ({ body }) =>
+        (body as { owner: string }).owner === 'sam' ? reply : [200, {}]
+      );
+    samGets([409, { error: 'A new episode came in a moment ago.' }]);
+    assert.deepEqual(await takeOut(people.jo, ['sam', 'robin']), {
+      sam: 'A new episode came in a moment ago.',
+      robin: null,
+    });
+    fake.calls = [];
+    samGets([504, {}]);
+    const unsure = await takeOut(people.jo, ['sam', 'robin']);
+    assert.ok(unsure.sam);
+    assert.match(unsure.robin ?? '', /only copy/);
+    assert.deepEqual(fake.sent(POST), [{ owner: 'sam', want: 'remove' }]);
+  });
+
+  it('lets only one of two people at once take out the second-last copy', async () => {
+    const leaving = new Set<string>();
+    fake.on(`GET /api/libraries/tv/${SHOW}`, () => [
+      200,
+      {
+        copies: 2,
+        libraries: ['sam', 'casey'].map((owner) => ({
+          owner,
+          has: true,
+          state: leaving.has(owner) ? 'removing' : 'none',
+          canRemove: true,
+        })),
+      },
+    ]);
+    fake.on(POST, ({ body }) => {
+      leaving.add((body as { owner: string }).owner);
+      return [200, {}];
+    });
+    const both = await Promise.all([
+      takeOut(people.sam),
+      takeOut(people.casey),
+    ]);
+    assert.equal(
+      both.flatMap((r) => Object.values(r)).filter((e) => e === null).length,
+      1
+    );
+    assert.equal(fake.sent(POST).length, 1);
+  });
+});
+
 describe('copying before the pipeline can do it', () => {
   beforeEach(() => {
     pipelineSources.config = () => ({ url: fake.url, key: READ_KEY });
@@ -318,6 +466,135 @@ describe('copying before the pipeline can do it', () => {
     plexHas([{ owner: 'jo', type: MediaType.TV, tmdbId: SHOW }]);
     const last = await post(people.jo, LIBRARIES, { want: 'remove' });
     assert.match(last.body.results[0].error, /only copy/);
+  });
+
+  const both = () =>
+    plexHas([
+      { owner: 'casey', type: MediaType.TV, tmdbId: SHOW },
+      { owner: 'robin', type: MediaType.TV, tmdbId: SHOW },
+    ]);
+  const FANOUT = { mediaType: 'tv', tmdbId: SHOW };
+
+  it("doesn't take out the last copy while the other one is going", async () => {
+    both();
+    const first = await post(people.robin, LIBRARIES, { want: 'remove' });
+    assert.deepEqual(first.body.results, [{ owner: 'robin', error: null }]);
+    // Plex still shows both.
+    const { casey } = await libs(people.casey);
+    assert.equal(casey.canRemove, false);
+    assert.equal(casey.lastCopy, true);
+    for (const who of [people.casey, people.jo]) {
+      const res = await post(who, LIBRARIES, {
+        want: 'remove',
+        owners: ['casey'],
+      });
+      assert.match(res.body.results[0].error, /only copy/);
+    }
+    assert.deepEqual(
+      (await ledger()).map((r: { owner: string }) => r.owner),
+      ['robin']
+    );
+  });
+
+  it('leaves one copy when a call names both', async () => {
+    both();
+    const res = await post(people.jo, LIBRARIES, {
+      want: 'remove',
+      owners: ['robin', 'casey'],
+    });
+    assert.equal(res.body.results[0].error, null);
+    assert.match(res.body.results[1].error, /only copy/);
+  });
+
+  it('reads Plex again rather than trust the list it has', async () => {
+    plexHas([{ owner: 'casey', type: MediaType.TV, tmdbId: SHOW }]);
+    const later = librarySources.loadIndex;
+    both();
+    await libs(people.casey);
+    // Robin's copy went some other way since.
+    librarySources.loadIndex = later;
+    const res = await post(people.casey, LIBRARIES, { want: 'remove' });
+    assert.match(res.body.results[0].error, /only copy/);
+    librarySources.loadIndex = async () => {
+      throw new Error('down');
+    };
+    const unread = await post(people.casey, LIBRARIES, { want: 'remove' });
+    assert.equal(unread.status, 503);
+    assert.deepEqual(await ledger(), []);
+  });
+
+  it('asks a pipeline that can delete but not copy whether it is deleting', async () => {
+    fake.reset(['delete']);
+    pipelineSources.config = () => ({
+      url: fake.url,
+      key: READ_KEY,
+      controlKey: CONTROL_KEY,
+    });
+    forget();
+    both();
+    for (const reply of [
+      [200, { state: 'deleting', whole: false, owner: 'robin' }],
+      [500, {}],
+    ] as [number, unknown][]) {
+      fake.on(`GET /api/title/tv/${SHOW}/delete`, reply);
+      const res = await post(people.casey, LIBRARIES, { want: 'remove' });
+      assert.ok(res.body.results[0].error);
+    }
+    assert.deepEqual(await ledger(), []);
+  });
+
+  it('holds the older route to the same rule', async () => {
+    plexHas([{ owner: 'casey', type: MediaType.TV, tmdbId: SHOW }]);
+    const mine = (desiredState?: string) =>
+      post(people.casey, '/request/fanout', { ...FANOUT, desiredState });
+    assert.equal((await mine('present')).status, 200);
+    // An explicit removal, a toggle, and a toggle that retries a failed removal.
+    for (const [status, was, desiredState] of [
+      ['fulfilled', 'present', 'absent'],
+      ['fulfilled', 'present', undefined],
+      ['error', 'absent', undefined],
+    ]) {
+      await datasource.query(
+        'update media_fanout_intent set status = ?, desiredState = ?',
+        [status, was]
+      );
+      const res = await mine(desiredState);
+      assert.equal(res.status, 403, res.text);
+      assert.match(res.body.message, /only copy/);
+      assert.equal((await ledger())[0].status, status);
+    }
+    both();
+    await datasource.query("update media_fanout_intent set status = 'error'");
+    const res = await mine();
+    assert.equal(res.status, 200, res.text);
+    assert.equal(res.body.desiredState, 'absent');
+  });
+
+  it("answers the pipeline's own calls there while it takes a copy out", async () => {
+    // It asks with the admin key in the middle of our call: nothing may wait for the other.
+    fake.reset();
+    pipelineSources.config = () => ({
+      url: fake.url,
+      key: READ_KEY,
+      controlKey: CONTROL_KEY,
+    });
+    forget();
+    held(['robin', 'casey']);
+    fake.on(`POST /api/libraries/tv/${SHOW}`, async ({ body }) => {
+      const { owner } = body as { owner: string };
+      for (const desiredState of ['present', 'absent']) {
+        const res = await post(people.jo, '/request/fanout', {
+          ...FANOUT,
+          owner,
+          desiredState,
+        });
+        assert.equal(res.status, 200, res.text);
+      }
+      return [200, {}];
+    });
+    const res = await post(people.robin, LIBRARIES, { want: 'remove' });
+    assert.deepEqual(res.body.results, [{ owner: 'robin', error: null }]);
+    assert.equal((await ledger())[0].status, 'remove_pending');
   });
 
   it('says so when Plex cannot be read', async () => {
@@ -430,6 +707,28 @@ describe('deleting', () => {
     ]);
     assert.deepEqual(both.map((r) => r.status).sort(), [202, 403]);
     assert.equal(deleted().length, 1);
+  });
+
+  it("waits for another library's delete, and for word of one", async () => {
+    held(['sam', 'robin']);
+    const JOB = `GET /api/title/tv/${SHOW}/delete`;
+    fake.on(JOB, [200, { state: 'deleting', whole: false, owner: 'robin' }]);
+    assert.equal(
+      (await post(people.sam, DELETE, { whole: false })).status,
+      409
+    );
+    fake.on(JOB, [500, {}]);
+    assert.equal(
+      (await post(people.sam, DELETE, { whole: false })).status,
+      503
+    );
+    assert.deepEqual(deleted(), []);
+    // Pressed twice: it's this one that is being deleted.
+    fake.on(JOB, [200, { state: 'deleting', whole: false, owner: 'sam' }]);
+    assert.equal(
+      (await post(people.sam, DELETE, { whole: false })).status,
+      202
+    );
   });
 
   it('needs to be told whether the files go too', async () => {
