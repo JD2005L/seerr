@@ -150,9 +150,17 @@ const Steps = ({ request }: { request: PipelineRequestDetail }) => {
   );
 };
 
-const AiRow = ({ ai, active }: { ai: PipelineAiRun; active: boolean }) => {
+const AiRow = ({
+  ai,
+  active,
+  outdated,
+}: {
+  ai: PipelineAiRun;
+  active: boolean;
+  outdated: boolean;
+}) => {
   const now = useNow(active);
-  const tone = aiTone(ai.phase);
+  const tone = aiTone(ai.phase, outdated);
   return (
     <div
       className={`flex gap-2.5 text-sm font-medium ${TEXT_TONE[tone]}`}
@@ -173,7 +181,7 @@ const AiRow = ({ ai, active }: { ai: PipelineAiRun; active: boolean }) => {
 const AiNotes = ({ request }: { request: PipelineRequestDetail }) => {
   const intl = useIntl();
   const [all, setAll] = useState(false);
-  const { hermes, aiLog } = request;
+  const { hermes, hermesOutdated, aiLog } = request;
   const last = aiLog.at(-1);
   const notes: PipelineAiNote[] =
     hermes && !(last?.note === hermes.note && last?.state === hermes.state)
@@ -193,8 +201,10 @@ const AiNotes = ({ request }: { request: PipelineRequestDetail }) => {
               AI
             </span>
             <span className="min-w-0 text-gray-300 [overflow-wrap:anywhere]">
-              <span className={`font-medium ${TEXT_TONE[noteTone(n.state)]}`}>
-                {aiLabel(n.state)}
+              <span
+                className={`font-medium ${TEXT_TONE[noteTone(n.state, hermesOutdated)]}`}
+              >
+                {aiLabel(n.state, hermesOutdated)}
               </span>
               {n.note && `: ${aiNoteText(n.note)}`}
               {n.at && (
@@ -374,7 +384,13 @@ const Tracker = ({ request, type, title, onChange }: TrackerProps) => {
           </span>
         </div>
       )}
-      {request.ai && <AiRow ai={request.ai} active={aiActive(request)} />}
+      {request.ai && (
+        <AiRow
+          ai={request.ai}
+          active={aiActive(request)}
+          outdated={request.hermesOutdated}
+        />
+      )}
       <AiNotes request={request} />
       {actions.length > 0 && (
         <div className="grid grid-cols-2 gap-2 pt-1 sm:flex sm:flex-wrap">

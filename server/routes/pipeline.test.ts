@@ -243,6 +243,9 @@ describe('the tracker on a title page', () => {
     assert.equal(await ask({ hermes: { state: 'needs_james' } }), null);
     assert.equal(await ask({ hermes: { state: 'resolved' } }), 'again');
     assert.equal(await ask({ hermesTold: true }), 'again');
+    // It said it was fixed, but it wasn't.
+    for (const hermes of [{ state: 'resolved' }, { state: 'resolving' }, null])
+      assert.equal(await ask({ hermes, hermesOutdated: true }), 'again');
     assert.equal(
       await ask({ ...investigating, ai: { phase: 'failed', reason: 'Broke' } }),
       'again'

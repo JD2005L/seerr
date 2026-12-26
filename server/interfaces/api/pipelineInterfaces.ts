@@ -55,6 +55,8 @@ export interface PipelineStatus {
   problem: string | null;
   problemSince: string | null;
   hermes: PipelineAiNote | null;
+  /** The AI said it fixed the problem, but it is still there or came back. */
+  hermesOutdated: boolean;
   /** The AI has been told about the problem. */
   aiTold: boolean;
   ai: PipelineAiRun | null;

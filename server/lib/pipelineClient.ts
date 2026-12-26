@@ -340,9 +340,18 @@ export const pipelineClient = {
       body: { owner, want },
     }),
 
-  deleteTitle: (type: MediaType, tmdbId: number, owner: string) =>
+  /**
+   * [whole]: the person was told it's the last copy and its files go for good.
+   * If that isn't so, a 409 says why and nothing is deleted.
+   */
+  deleteTitle: (
+    type: MediaType,
+    tmdbId: number,
+    owner: string,
+    whole: boolean
+  ) =>
     call<RawDeleteJob>('POST', `${title(type, tmdbId)}/delete`, {
-      body: { owner },
+      body: { owner, whole },
     }),
 
   /** Null when nothing is being deleted. */

@@ -177,6 +177,12 @@ describe('pipeline cache', () => {
     ]);
     assert.equal('seerrUser' in out, false);
   });
+
+  it("passes on that a fix didn't hold; older pipelines don't say", () => {
+    assert.equal(trim({ id: 3 }).hermesOutdated, false);
+    assert.equal(trim({ id: 3, hermesOutdated: false }).hermesOutdated, false);
+    assert.equal(trim({ id: 3, hermesOutdated: true }).hermesOutdated, true);
+  });
 });
 
 describe('GET /pipeline', () => {
