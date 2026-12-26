@@ -2319,7 +2319,9 @@ describe('per-owner library fan-out', () => {
     assert.strictEqual(response.body.profileId, 7);
   });
 
-  it('keeps a regular requester selected profile when mapped', async () => {
+  // Only people who may pick a profile have it kept; since Seerr v3.5.2 the API
+  // ignores one from anybody else, who gets their override rule's.
+  it('keeps the profile picked with the advanced permission over the mapped one', async () => {
     configureRadarr([{ id: 1, isDefault: true }]);
     getSettings().sonarr = [];
     const user = await getRepository(User).findOneOrFail({
@@ -2333,12 +2335,21 @@ describe('per-owner library fan-out', () => {
       })
     );
     const demo = await loginAs('demo@seerr.dev', 'test1234');
-    const response = await demo
+    const without = await demo
       .post('/request')
       .send({ mediaType: 'movie', mediaId: 998803, profileId: 9 });
-    assert.strictEqual(response.status, 201, JSON.stringify(response.body));
-    assert.strictEqual(response.body.profileId, 9);
+    assert.strictEqual(without.status, 201, JSON.stringify(without.body));
+    assert.strictEqual(without.body.profileId, 7);
+
+    user.permissions |= Permission.REQUEST_ADVANCED;
+    await getRepository(User).save(user);
+    const picked = await demo
+      .post('/request')
+      .send({ mediaType: 'movie', mediaId: 998804, profileId: 9 });
+    assert.strictEqual(picked.status, 201, JSON.stringify(picked.body));
+    assert.strictEqual(picked.body.profileId, 9);
   });
+
   it('isolates a self-service intent by owner and toggles removal', async () => {
     const demo = await loginAs('demo@seerr.dev', 'test1234');
     const admin = await loginAs('admin@seerr.dev', 'test1234');
