@@ -57,7 +57,8 @@ export const pipelineTimeouts = {
   search: 190_000,
 };
 
-function failure(e: unknown, path: string): PipelineError {
+/** What to tell the person when a call to the pipeline failed. */
+export function pipelineFailure(e: unknown, path: string): PipelineError {
   if (axios.isAxiosError(e) && e.response) {
     const { status } = e.response;
     const data: unknown = e.response.data;
@@ -125,7 +126,7 @@ async function call<T>(
     });
     return res.data;
   } catch (e) {
-    throw failure(e, `${method} ${path}`);
+    throw pipelineFailure(e, `${method} ${path}`);
   }
 }
 

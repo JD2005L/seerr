@@ -74,10 +74,27 @@ export interface PipelineEvent {
   text: string;
 }
 
-/** A request on its own title page: the status plus its history. */
-export interface PipelineRequestDetail extends PipelineStatus {
+/** Which request it is, for a list of its own (the Levac TV app's). */
+export interface PipelineRequestInfo extends PipelineStatus {
+  type: 'movie' | 'tv';
+  tmdbId: number | null;
+  /** The caller asked for it. */
+  mine: boolean;
+  approval: 'pending' | 'approved' | 'declined' | 'failed';
   /** Whose library it goes to ("Robin"). */
   library: string | null;
+  /** Who asked: only for the caller's own, or for a request manager. */
+  requestedBy: string | null;
+  /** The title in the requester's Plex library; as requestedBy. */
+  ratingKey: string | null;
+}
+
+export type PipelineRequestList =
+  | { available: true; stale: boolean; requests: PipelineRequestInfo[] }
+  | { available: false; requests: [] };
+
+/** A request on its own: the status plus its history. */
+export interface PipelineRequestDetail extends PipelineRequestInfo {
   aiLog: PipelineAiNote[];
   timeline: PipelineEvent[];
 }
@@ -189,6 +206,15 @@ export interface TitleDeleteJob {
   whole: boolean;
   owner: string | null;
   library: string | null;
+}
+
+/** One title of the library index, with only the libraries the caller can see. */
+export interface IndexedTitle {
+  type: 'movie' | 'tv';
+  tmdb: number;
+  owners: string[];
+  /** Null when it isn't the caller's to change. */
+  follow: FollowState;
 }
 
 export interface TitleLibraries {

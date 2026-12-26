@@ -21,6 +21,7 @@ import { MediaType } from '@server/constants/media';
 import type { User } from '@server/entity/User';
 import type {
   FollowState,
+  IndexedTitle,
   TitleDeleteJob,
   TitleLibraries,
   TitleLibrary,
@@ -196,6 +197,12 @@ function toJob(raw: RawDeleteJob | null): TitleDeleteJob | null {
   };
 }
 
+/** How a delete is going is for the library's owner and request managers. */
+const ownJob = (user: User, job: TitleDeleteJob | null) =>
+  job && (managesRequests(user) || job.owner === currentOwner(user))
+    ? job
+    : null;
+
 const canSee = (access: LibraryAccess | null, owner: string) =>
   !access || access.owners.has(owner);
 
@@ -299,7 +306,7 @@ function viewFor(
         (a, b) =>
           Number(b.mine) - Number(a.mine) || a.label.localeCompare(b.label)
       ),
-    job: job && (manager || job.owner === self) ? job : null,
+    job: ownJob(user, job),
   };
 }
 
@@ -629,6 +636,18 @@ export async function deleteTitle(
   });
 }
 
+/** How the delete of a title is going; null when there is none, or it isn't theirs. */
+export async function deleteStatus(
+  user: User,
+  type: MediaType,
+  tmdbId: number
+): Promise<{ job: TitleDeleteJob | null }> {
+  await requireAction('delete');
+  return {
+    job: ownJob(user, toJob(await pipelineClient.deleteJob(type, tmdbId))),
+  };
+}
+
 // ---------------------------------------------------------------- tracking a show
 
 const INDEX_MS = 60_000;
@@ -652,6 +671,39 @@ function pipelineIndex(): Promise<RawLibraryIndex> {
 
 const followState = (value: unknown): FollowState =>
   value === 'new' || value === 'on' || value === 'off' ? value : null;
+
+/** Every title in the libraries this person can see, with those libraries only. */
+export async function libraryTitles(
+  user: User
+): Promise<{ titles: IndexedTitle[] }> {
+  await requireAction('libraries');
+  const [access, index] = await Promise.all([
+    libraryAccess(user),
+    pipelineIndex(),
+  ]);
+  const self = currentOwner(user);
+  const manager = managesRequests(user);
+  return {
+    titles: (index?.titles ?? []).flatMap((t) => {
+      if ((t.type !== 'movie' && t.type !== 'tv') || !t.tmdb) return [];
+      const owners = (t.owners ?? [])
+        .map(normalizeOwner)
+        .filter((o) => o && (manager || canSee(access, o)));
+      if (!owners.length) return [];
+      return [
+        {
+          type: t.type,
+          tmdb: t.tmdb,
+          owners,
+          follow:
+            t.type === 'tv' && (manager || owners.includes(self))
+              ? followState(t.follow)
+              : null,
+        },
+      ];
+    }),
+  };
+}
 
 /** Whether the show's new episodes download by themselves; null when it isn't theirs to change. */
 export async function showFollow(

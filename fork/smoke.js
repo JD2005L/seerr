@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-require-imports -- run by plain node inside the image */
 // Smoke test for a candidate image. deploy.sh runs it inside a throwaway
 // container (no network) that uses a copy of the live config, so the writes
 // below never reach production. Needs EXPECT_COMMIT.
@@ -191,6 +192,22 @@ const read = (q) => call('/api/v1/request/fanout/status?' + q);
     if (![401, 403].includes(refused.status))
       fail(`anonymous ${path} not refused: ${refused.status}`);
   }
+
+  // The Levac TV app's own routes: nobody signed out, and there for the rest.
+  // 404 is fine for the release: this config may have none published.
+  for (const path of ['/levactv/release', '/levactv/release/apk']) {
+    const refused = await fetch(base + '/api/v1' + path);
+    if (![401, 403].includes(refused.status))
+      fail(`anonymous ${path} not refused: ${refused.status}`);
+  }
+  const release = await call('/api/v1/levactv/release');
+  if (
+    release.status === 200
+      ? !/^[0-9a-f]{64}$/.test(release.data.sha256)
+      : release.status !== 404 ||
+        release.data.message !== 'No release is published.'
+  )
+    fail('Levac TV release broken: ' + JSON.stringify(release));
 
   const dir = '/app/.next/static/chunks';
   const chunks = [];

@@ -134,7 +134,11 @@ export interface People {
   max: User;
 }
 
-async function person(name: string, plexId: number, permissions: number) {
+export async function person(
+  name: string,
+  plexId: number,
+  permissions: number
+) {
   const user = new User({
     plexId,
     plexToken: 't',
