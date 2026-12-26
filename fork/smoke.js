@@ -172,6 +172,26 @@ const read = (q) => call('/api/v1/request/fanout/status?' + q);
   if (anonHelp.status !== 401)
     fail('anonymous Notify PVIBot authorized: ' + anonHelp.status);
 
+  // The pipeline controls: nobody signed out may reach one. These are refused
+  // before anything is sent on (and the container has no network anyway).
+  for (const path of [
+    '/requests/1/recheck',
+    '/requests/1/alert',
+    '/requests/1/grab',
+    '/requests/1/cancel',
+    '/title/tv/1/follow',
+    '/title/movie/1/libraries',
+    '/title/movie/1/delete',
+  ]) {
+    const refused = await fetch(base + '/api/v1/pipeline' + path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    if (![401, 403].includes(refused.status))
+      fail(`anonymous ${path} not refused: ${refused.status}`);
+  }
+
   const dir = '/app/.next/static/chunks';
   const chunks = [];
   const walk = (d) => {
@@ -183,9 +203,13 @@ const read = (q) => call('/api/v1/request/fanout/status?' + q);
   };
   walk(dir);
   const has = (s) => chunks.some((c) => c.includes(s));
-  if (!has('Notify PVIBot') || !has('library-toast'))
-    fail('library feedback missing from client bundle');
-  if (!has('Adding to ')) fail('fan-out button missing from client bundle');
+  if (
+    !has('components.MediaPipeline.Libraries') ||
+    !has('/api/v1/pipeline/title/')
+  )
+    fail('Libraries panel missing from client bundle');
+  if (!has('/api/v1/pipeline/requests/'))
+    fail('pipeline controls missing from client bundle');
   if (!has('request-as-self'))
     fail('Request As statement missing from client bundle');
   if (!has(process.env.EXPECT_COMMIT))
