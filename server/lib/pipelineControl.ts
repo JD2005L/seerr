@@ -1,0 +1,496 @@
+// Levac fork: who may do what to a request on its way to Plex, and doing it.
+//
+// This server is the only gate in front of the Media Pipeline, so every rule is
+// checked here on each call, whatever the page showed:
+//   see, check again, ask the AI   anyone who can see the request
+//   choose a download              the requester or a request manager, whose
+//                                  requests of that type are auto-approved
+//                                  (it bypasses the quality rules)
+//   cancel                         the requester or a request manager
+// Titles (libraries, delete, tracking) are in titleLibraries.ts and episodes in
+// showEpisodes.ts.
+import { MediaRequestStatus, MediaType } from '@server/constants/media';
+import { getRepository } from '@server/datasource';
+import { MediaRequest } from '@server/entity/MediaRequest';
+import type { User } from '@server/entity/User';
+import type {
+  PipelineRelease,
+  PipelineReleaseSearch,
+  PipelineRequestActions,
+  PipelineRequestDetail,
+  PipelineResult,
+  PipelineTitle,
+} from '@server/interfaces/api/pipelineInterfaces';
+import { libraryAccess, ownerFromPath } from '@server/lib/libraryAccess';
+import { Permission } from '@server/lib/permissions';
+import {
+  PipelineError,
+  pipelineActions,
+  pipelineClient,
+  requireAction,
+  type PipelineAction,
+  type RawRelease,
+} from '@server/lib/pipelineClient';
+import {
+  FOLLOWED,
+  aiNote,
+  canSeeRequest,
+  expirePipelineRows,
+  pipelineRows,
+  pipelineSources,
+  pipelineStatusesFor,
+  plainText,
+  rememberPipelineRow,
+  trim,
+  type PipelineRow,
+} from '@server/lib/pipelineStatus';
+import logger from '@server/logger';
+import { createHash } from 'crypto';
+
+const LABEL = 'Pipeline Control';
+
+export function managesRequests(user: User): boolean {
+  return user.hasPermission(Permission.MANAGE_REQUESTS);
+}
+
+/** "robin" -> "Robin". */
+export const ownerLabel = (owner: string) =>
+  owner.charAt(0).toUpperCase() + owner.slice(1);
+
+/** Who did what, for the log. */
+export function logAction(
+  user: User,
+  action: string,
+  details: Record<string, unknown>
+) {
+  logger.info(`${user.displayName} (user ${user.id}): ${action}`, {
+    label: LABEL,
+    ...details,
+  });
+}
+
+function ownsOrManages(user: User, request: MediaRequest): boolean {
+  return managesRequests(user) || request.requestedBy?.id === user.id;
+}
+
+/** Whether this person's own requests of that kind go through without a manager. */
+export function autoApproved(
+  user: User,
+  type: MediaType,
+  is4k = false
+): boolean {
+  const movie = type === MediaType.MOVIE;
+  return user.hasPermission(
+    is4k
+      ? [
+          Permission.AUTO_APPROVE_4K,
+          movie
+            ? Permission.AUTO_APPROVE_4K_MOVIE
+            : Permission.AUTO_APPROVE_4K_TV,
+          Permission.MANAGE_REQUESTS,
+        ]
+      : [
+          Permission.AUTO_APPROVE,
+          movie ? Permission.AUTO_APPROVE_MOVIE : Permission.AUTO_APPROVE_TV,
+          Permission.MANAGE_REQUESTS,
+        ],
+    { type: 'or' }
+  );
+}
+
+const mayChoose = (user: User, request: MediaRequest) =>
+  ownsOrManages(user, request) &&
+  autoApproved(user, request.type, request.is4k) &&
+  // Picking a copy for a request nobody approved would skip the approval.
+  FOLLOWED.includes(request.status);
+
+const CANCELLABLE = ['requested', 'found', 'downloading'];
+
+/** The buttons for one request: the Levac TV app's conditions plus the rules above. */
+export function requestActions(
+  user: User,
+  request: MediaRequest,
+  row: PipelineRow,
+  can: ReadonlySet<PipelineAction>
+): PipelineRequestActions {
+  const declined =
+    !!row.declined || request.status === MediaRequestStatus.DECLINED;
+  const problem = !!row.problem?.text;
+  const inLibrary =
+    !declined && row.stage === 'library' && (!!row.ratingKey || !!row.done);
+  const waiting = !declined && (problem || !inLibrary);
+  const ai = row.hermes?.state;
+  // Not while the AI is looking into it, fixing it, or says it needs James;
+  // a run that broke off can be asked again whatever it said before.
+  const askable = !ai || ai === 'resolved' || row.ai?.phase === 'failed';
+  return {
+    recheck: can.has('recheck') && waiting,
+    askAi:
+      can.has('alert') && problem && !declined && askable
+        ? !ai && !row.hermesTold && !row.ai?.phase
+          ? 'first'
+          : 'again'
+        : null,
+    chooseDownload:
+      can.has('releases') &&
+      can.has('grab') &&
+      waiting &&
+      mayChoose(user, request),
+    cancel:
+      can.has('cancel') &&
+      !declined &&
+      !inLibrary &&
+      !row.done &&
+      CANCELLABLE.includes(row.stage ?? 'requested') &&
+      ownsOrManages(user, request),
+  };
+}
+
+export async function statusesFor(
+  user: User,
+  requestIds?: number[]
+): Promise<PipelineResult> {
+  const [access, can] = await Promise.all([
+    libraryAccess(user),
+    pipelineActions(),
+  ]);
+  return pipelineStatusesFor(user, access, requestIds, (request, row) =>
+    requestActions(user, request, row, can)
+  );
+}
+
+/** The request, if this person can see it; otherwise a 404 that doesn't say which. */
+export async function visibleRequest(
+  user: User,
+  id: number
+): Promise<MediaRequest> {
+  const request = await getRepository(MediaRequest).findOne({ where: { id } });
+  if (
+    !request ||
+    !canSeeRequest(
+      {
+        requestedById: request.requestedBy?.id,
+        rootFolder: request.rootFolder,
+      },
+      user,
+      await libraryAccess(user)
+    )
+  )
+    throw new PipelineError(404, 'Request not found.');
+  return request;
+}
+
+// ---------------------------------------------------------------- title pages
+
+const DETAIL_MS = 4_000;
+const MAX_TRACKED = 6;
+const details = new Map<number, { at: number; row: Promise<PipelineRow> }>();
+
+export function resetPipelineControl(): void {
+  details.clear();
+  searches.clear();
+}
+
+/** One request with its history, read at most every few seconds for everyone. */
+function detail(id: number): Promise<PipelineRow> {
+  const now = Date.now();
+  for (const [key, hit] of details)
+    if (now - hit.at > 60_000) details.delete(key);
+  const hit = details.get(id);
+  if (hit && now - hit.at < DETAIL_MS) return hit.row;
+  const row = pipelineSources.fetchRow(id);
+  details.set(id, { at: now, row });
+  row.catch(() => details.delete(id));
+  return row;
+}
+
+function toDetail(
+  user: User,
+  request: MediaRequest,
+  row: PipelineRow,
+  can: ReadonlySet<PipelineAction>
+): PipelineRequestDetail {
+  const owner = ownerFromPath(request.rootFolder) ?? row.owner ?? null;
+  return {
+    ...trim(row, requestActions(user, request, row, can)),
+    library: owner ? ownerLabel(owner) : null,
+    aiLog: (row.hermesLog ?? []).flatMap((n) => aiNote(n) ?? []),
+    timeline: (row.timeline ?? []).flatMap((e) => {
+      const text = plainText(e?.text);
+      return text ? [{ at: e.at ?? null, kind: e.kind ?? '', text }] : [];
+    }),
+  };
+}
+
+/** The trackers for one title: every request of it this person can see. */
+export async function titlePipeline(
+  user: User,
+  type: MediaType,
+  tmdbId: number
+): Promise<PipelineTitle> {
+  const [access, can, got, found] = await Promise.all([
+    libraryAccess(user),
+    pipelineActions(),
+    pipelineRows(),
+    getRepository(MediaRequest)
+      .createQueryBuilder('request')
+      .leftJoinAndSelect('request.media', 'media')
+      .leftJoinAndSelect('request.requestedBy', 'requestedBy')
+      .where('media.tmdbId = :tmdbId AND media.mediaType = :type', {
+        tmdbId,
+        type,
+      })
+      .orderBy('request.id', 'DESC')
+      .getMany(),
+  ]);
+  const tools = {
+    episodes:
+      type === MediaType.TV && can.has('episodes') && mayRequestShows(user),
+    follow: type === MediaType.TV && can.has('follow') && can.has('libraries'),
+  };
+  if (!got) return { available: false, requests: [], tools };
+  const byId = new Map(got.rows.map((r) => [r.id, r]));
+  const visible = found.filter(
+    (r) =>
+      (FOLLOWED.includes(r.status) ||
+        r.status === MediaRequestStatus.PENDING) &&
+      canSeeRequest(
+        { requestedById: r.requestedBy?.id, rootFolder: r.rootFolder },
+        user,
+        access
+      ) &&
+      // The list goes back 90 days. Older ones are only worth a look unfinished.
+      (byId.has(r.id) || r.status !== MediaRequestStatus.COMPLETED)
+  );
+  const rows = await Promise.all(
+    visible.slice(0, MAX_TRACKED).map(async (request) => ({
+      request,
+      row: await detail(request.id).catch(() => byId.get(request.id)),
+    }))
+  );
+  return {
+    available: true,
+    requests: rows.flatMap(({ request, row }) =>
+      row && row.id === request.id && !row.declined
+        ? [toDetail(user, request, row, can)]
+        : []
+    ),
+    tools,
+  };
+}
+
+export function mayRequestShows(user: User): boolean {
+  return user.hasPermission([Permission.REQUEST, Permission.REQUEST_TV], {
+    type: 'or',
+  });
+}
+
+// ---------------------------------------------------------------- actions
+
+function changed(id: number, row?: PipelineRow) {
+  details.delete(id);
+  if (row?.id === id) rememberPipelineRow(row);
+  expirePipelineRows();
+}
+
+const rechecks = new Map<number, Promise<PipelineRow>>();
+
+export async function recheckRequest(user: User, id: number) {
+  await visibleRequest(user, id);
+  await requireAction('recheck');
+  logAction(user, 'check again', { requestId: id });
+  // Two people pressing at once share one check.
+  let running = rechecks.get(id);
+  if (!running) {
+    running = pipelineClient.recheck(id).finally(() => rechecks.delete(id));
+    rechecks.set(id, running);
+  }
+  const row = await running;
+  changed(id, row);
+  return {
+    headline: plainText(row?.headline),
+    problem: plainText(row?.problem?.text),
+  };
+}
+
+export async function askAi(user: User, id: number) {
+  await visibleRequest(user, id);
+  await requireAction('alert');
+  try {
+    await pipelineClient.alert(id);
+    logAction(user, 'ask the AI', { requestId: id });
+  } finally {
+    // The pipeline notes a refusal on the request too.
+    changed(id);
+  }
+}
+
+export async function cancelRequest(user: User, id: number) {
+  const request = await visibleRequest(user, id);
+  if (!ownsOrManages(user, request))
+    throw new PipelineError(
+      403,
+      'Only the person who asked for it can cancel it.'
+    );
+  await requireAction('cancel');
+  logAction(user, 'cancel request', {
+    requestId: id,
+    mediaType: request.type,
+    tmdbId: request.media?.tmdbId,
+    requestedBy: request.requestedBy?.id,
+  });
+  try {
+    await pipelineClient.cancel(id);
+  } finally {
+    changed(id);
+  }
+}
+
+// ---------------------------------------------------------------- choosing a download
+//
+// A search asks every indexer and can take three minutes, longer than some
+// proxies wait. It runs here, shared by whoever asks for that request; the page
+// is told "searching" and asks again. A download can only be started from the
+// results of that request's own search, by our id for the result: the indexers'
+// links, which can hold account keys, stay on the server.
+
+const RESULTS_MS = 10 * 60_000;
+const FRESH_AFTER_MS = 30_000;
+const ERROR_MS = 60_000;
+
+/** How long a page waits before it is told "still searching". Changed in tests. */
+export const releaseWait = { ms: 20_000 };
+
+interface Search {
+  startedAt: number;
+  running: Promise<void> | null;
+  found?: { at: number; byId: Map<string, RawRelease> };
+  failed?: { at: number; error: PipelineError };
+}
+const searches = new Map<number, Search>();
+
+const releaseId = (r: RawRelease) =>
+  createHash('sha256')
+    .update(`${r.guid}|${r.indexerId}`)
+    .digest('hex')
+    .slice(0, 24);
+
+function startSearch(id: number, fresh: boolean): Search {
+  const search: Search = {
+    startedAt: Date.now(),
+    running: null,
+    // Until the new results are in, the last ones can still be picked.
+    found: searches.get(id)?.found,
+  };
+  search.running = pipelineClient
+    .releases(id, fresh)
+    .then((res) => {
+      const rows = (res?.releases ?? []).filter(
+        (r) => typeof r?.guid === 'string' && Number.isSafeInteger(r.indexerId)
+      );
+      search.found = {
+        at: Date.now(),
+        byId: new Map(rows.map((r) => [releaseId(r), r])),
+      };
+    })
+    .catch((error) => {
+      search.failed = { at: Date.now(), error };
+    })
+    .finally(() => {
+      search.running = null;
+    });
+  searches.set(id, search);
+  return search;
+}
+
+const toRelease = ([id, r]: [string, RawRelease]): PipelineRelease => ({
+  id,
+  title: r.title ?? '',
+  indexer: r.indexer ?? null,
+  size: r.size ?? 0,
+  seeders: r.seeders ?? null,
+  leechers: r.leechers ?? null,
+  quality: r.quality ?? null,
+  ageHours: r.ageHours ?? null,
+  rejected: !!r.rejected,
+  rejections: (r.rejections ?? []).flatMap((x) => plainText(x) ?? []),
+  what: r.what ?? null,
+});
+
+async function choosableRequest(user: User, id: number) {
+  const request = await visibleRequest(user, id);
+  if (!mayChoose(user, request))
+    throw new PipelineError(
+      403,
+      "You can't choose the download for this request."
+    );
+  await requireAction('releases', 'grab');
+  return request;
+}
+
+/** [again]: search the indexers anew; [polling]: the page is waiting on a search. */
+export async function searchReleases(
+  user: User,
+  id: number,
+  { again = false, polling = false } = {}
+): Promise<PipelineReleaseSearch> {
+  await choosableRequest(user, id);
+  const now = Date.now();
+  for (const [key, s] of searches)
+    if (!s.running && now - s.startedAt > RESULTS_MS * 2) searches.delete(key);
+  let search = searches.get(id);
+  const age = search?.found ? now - search.found.at : Infinity;
+  const usable =
+    search &&
+    (search.running ||
+      (search.failed && polling && now - search.failed.at < ERROR_MS) ||
+      (!search.failed && age < (again ? FRESH_AFTER_MS : RESULTS_MS)));
+  if (!search || !usable) {
+    logAction(user, 'search for downloads', { requestId: id, again });
+    search = startSearch(id, again);
+  }
+  if (search.running) {
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      search.running,
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, releaseWait.ms);
+      }),
+    ]);
+    clearTimeout(timer);
+  }
+  if (search.running)
+    return {
+      searching: true,
+      startedAt: new Date(search.startedAt).toISOString(),
+    };
+  if (search.failed) throw search.failed.error;
+  if (!search.found) throw new PipelineError(503, 'The search broke off.');
+  return {
+    searching: false,
+    searchedAt: new Date(search.found.at).toISOString(),
+    releases: [...search.found.byId].map(toRelease),
+  };
+}
+
+export async function grabRelease(user: User, id: number, release: string) {
+  await choosableRequest(user, id);
+  const found = searches.get(id)?.found;
+  const pick =
+    found && Date.now() - found.at < RESULTS_MS
+      ? found.byId.get(release)
+      : undefined;
+  if (!pick)
+    throw new PipelineError(409, 'That result has expired. Search again.');
+  logAction(user, 'choose a download', {
+    requestId: id,
+    release: pick.title,
+    indexer: pick.indexer,
+  });
+  try {
+    await pipelineClient.grab(id, pick.guid, pick.indexerId);
+  } finally {
+    changed(id);
+  }
+  return { title: pick.title ?? '' };
+}

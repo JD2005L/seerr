@@ -163,13 +163,19 @@ describe('pipeline cache', () => {
       problem: { kind: 'x', text: 'Stuck' },
       hermes: { state: 'investigating', note: 'Looking' },
       seerrUser: 4,
-      steps: [],
+      steps: [{ key: 'requested', label: 'Requested', state: 'done' }],
     } as PipelineRow;
     const out = trim(row) as unknown as Record<string, unknown>;
     assert.equal(out.problem, 'Stuck');
-    assert.deepEqual(out.hermes, { state: 'investigating', note: 'Looking' });
+    assert.deepEqual(out.hermes, {
+      state: 'investigating',
+      note: 'Looking',
+      at: null,
+    });
+    assert.deepEqual(out.steps, [
+      { key: 'requested', label: 'Requested', state: 'done', at: null },
+    ]);
     assert.equal('seerrUser' in out, false);
-    assert.equal('steps' in out, false);
   });
 });
 

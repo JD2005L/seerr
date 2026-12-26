@@ -18,9 +18,11 @@ import Tooltip from '@app/components/Common/Tooltip';
 import ExternalLinkBlock from '@app/components/ExternalLinkBlock';
 import IssueModal from '@app/components/IssueModal';
 import ManageSlideOver from '@app/components/ManageSlideOver';
+import MediaPipeline from '@app/components/MediaPipeline'; // Levac fork
+import Libraries from '@app/components/MediaPipeline/Libraries'; // Levac fork
+import LibrariesLine from '@app/components/MediaPipeline/LibrariesLine'; // Levac fork
 import MediaSlider from '@app/components/MediaSlider';
 import PersonCard from '@app/components/PersonCard';
-import { PipelineStatusLines } from '@app/components/PipelineStatus'; // Levac fork
 import RequestButton from '@app/components/RequestButton';
 import RequestModal from '@app/components/RequestModal';
 import Slider from '@app/components/Slider';
@@ -189,6 +191,10 @@ const TvDetails = ({ tv }: TvDetailsProps) => {
     iOSPlexUrl4k: data?.mediaInfo?.iOSPlexUrl4k,
   });
 
+  // Levac fork: a request or a library changed through the Media Pipeline.
+  const refreshTitle = useCallback(() => {
+    revalidate();
+  }, [revalidate]);
   const { inMyLibrary } = useMyLibrary(); // Levac fork
   const otherLibrary =
     !!data?.mediaInfo &&
@@ -641,10 +647,8 @@ const TvDetails = ({ tv }: TvDetailsProps) => {
                   </Fragment>
                 ))}
           </span>
-          {/* Levac fork: real progress from the Media Pipeline */}
-          <PipelineStatusLines
-            requestIds={(data.mediaInfo?.requests ?? []).map((r) => r.id)}
-          />
+          {/* Levac fork */}
+          <LibrariesLine type="tv" tmdbId={data.id} />
         </div>
         <div className="media-actions">
           {showHideButton &&
@@ -712,6 +716,17 @@ const TvDetails = ({ tv }: TvDetailsProps) => {
             isShowComplete={isComplete}
             is4kShowComplete={is4kComplete}
           />
+          {/* Levac fork: whose libraries have it */}
+          <Libraries
+            type="tv"
+            tmdbId={data.id}
+            title={data.name}
+            onPlex={
+              data.mediaInfo?.status === MediaStatus.AVAILABLE ||
+              data.mediaInfo?.status === MediaStatus.PARTIALLY_AVAILABLE
+            }
+            onChange={refreshTitle}
+          />
           {(data.mediaInfo?.status === MediaStatus.AVAILABLE ||
             data.mediaInfo?.status === MediaStatus.PARTIALLY_AVAILABLE ||
             (settings.currentSettings.series4kEnabled &&
@@ -766,6 +781,13 @@ const TvDetails = ({ tv }: TvDetailsProps) => {
           )}
         </div>
       </div>
+      {/* Levac fork: where each request is, and what can be done */}
+      <MediaPipeline
+        type="tv"
+        tmdbId={data.id}
+        title={data.name}
+        onChange={refreshTitle}
+      />
       <div className="media-overview">
         <div className="media-overview-left">
           {data.tagline && <div className="tagline">{data.tagline}</div>}

@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
-import { before, beforeEach, describe, it, mock } from 'node:test';
+import { afterEach, before, beforeEach, describe, it, mock } from 'node:test';
 
 import JellyfinAPI from '@server/api/jellyfin';
 import { MediaServerType } from '@server/constants/server';
 import { UserType } from '@server/constants/user';
 import { getRepository } from '@server/datasource';
+import OverrideRule from '@server/entity/OverrideRule';
 import { User } from '@server/entity/User';
+import {
+  librarySources,
+  resetLibraryAccessCache,
+} from '@server/lib/libraryAccess';
 import { Permission } from '@server/lib/permissions';
 import { getSettings } from '@server/lib/settings';
 import { checkUser, isAuthenticated } from '@server/middleware/auth';
@@ -250,5 +255,63 @@ describe('POST /user/:id/settings/password', () => {
       where: { id: otherAdmin.id },
     });
     assert.ok(await user.passwordMatch('reset12345'));
+  });
+});
+
+// Levac fork: a person's name says which Plex library is theirs.
+describe('a name that belongs to a library', () => {
+  const originals = { ...librarySources };
+  afterEach(() => {
+    Object.assign(librarySources, originals);
+    resetLibraryAccessCache();
+  });
+
+  async function rename(by: string, id: number, username: string) {
+    librarySources.loadIndex = async () => ({
+      sections: [{ key: '1', owner: 'robin' }],
+      entries: [],
+    });
+    resetLibraryAccessCache();
+    const settings = getSettings();
+    const prior = settings.main.localLogin;
+    settings.main.localLogin = true;
+    try {
+      const agent = request.agent(app);
+      await agent.post('/auth/local').send({ email: by, password: 'test1234' });
+      return await agent
+        .post(`/user/${id}/settings/main`)
+        .send({ username, email: '' });
+    } finally {
+      settings.main.localLogin = prior;
+    }
+  }
+
+  it("can't be taken by someone who only edits their own profile", async () => {
+    const demo = await getRepository(User).findOneOrFail({
+      where: { email: 'demo@seerr.dev' },
+    });
+    // Another user's, a Plex library's, and one a request destination names.
+    await getRepository(OverrideRule).save(
+      new OverrideRule({ rootFolder: '/library/casey/Movies' })
+    );
+    for (const name of ['admin', 'Robin', 'casey']) {
+      const res = await rename('demo@seerr.dev', demo.id, name);
+      assert.strictEqual(res.status, 403, name);
+      assert.match(res.body.message, /someone else's library/);
+    }
+    const kept = await getRepository(User).findOneOrFail({
+      where: { id: demo.id },
+    });
+    assert.strictEqual(kept.username, 'demo');
+    const fine = await rename('demo@seerr.dev', demo.id, 'Demo the second');
+    assert.strictEqual(fine.status, 200, JSON.stringify(fine.body));
+  });
+
+  it('can be given by someone who manages users', async () => {
+    const demo = await getRepository(User).findOneOrFail({
+      where: { email: 'demo@seerr.dev' },
+    });
+    const res = await rename('admin@seerr.dev', demo.id, 'robin');
+    assert.strictEqual(res.status, 200, JSON.stringify(res.body));
   });
 });

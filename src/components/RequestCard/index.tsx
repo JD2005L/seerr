@@ -479,7 +479,11 @@ const RequestCard = ({ request, onTitleData }: RequestCardProps) => {
             )}
           </div>
           {/* Levac fork: real progress from the Media Pipeline */}
-          <PipelineStatus requestId={requestData.id} />
+          <PipelineStatus
+            requestId={requestData.id}
+            type={requestData.type}
+            title={isMovie(title) ? title.title : title.name}
+          />
           <div className="flex flex-1 items-end space-x-2">
             {requestData.status === MediaRequestStatus.FAILED &&
               hasPermission(Permission.MANAGE_REQUESTS) && (

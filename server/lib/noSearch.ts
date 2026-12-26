@@ -13,8 +13,6 @@
 // migrations untouched, like media_fanout_intent.
 import datasource from '@server/datasource';
 
-let ensured = false;
-
 // PostgreSQL wants $1, $2...; SQLite takes ?.
 function sql(text: string): string {
   let n = 0;
@@ -24,12 +22,10 @@ function sql(text: string): string {
 }
 
 async function ensureTable(): Promise<void> {
-  if (ensured) return;
   await datasource.query(
     `create table if not exists media_request_nosearch
     (requestId integer primary key, createdAt timestamp default CURRENT_TIMESTAMP)`
   );
-  ensured = true;
 }
 
 export async function rememberNoSearch(requestId: number): Promise<void> {
@@ -55,4 +51,19 @@ export async function skipsSearch(entity: {
     [entity.id]
   );
   return rows.length > 0;
+}
+
+/** Which of these requests were made with `skipSearch` (server/lib/showEpisodes.ts). */
+export async function noSearchAmong(requestIds: number[]): Promise<number[]> {
+  const ids = requestIds.filter((id) => Number.isSafeInteger(id) && id > 0);
+  if (!ids.length) return [];
+  await ensureTable();
+  const rows: { id: number | string }[] = await datasource.query(
+    sql(
+      `select requestId as id from media_request_nosearch
+      where requestId in (${ids.map(() => '?').join(',')})`
+    ),
+    ids
+  );
+  return rows.map((r) => Number(r.id));
 }

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { before, beforeEach, describe, it, mock } from 'node:test';
+import { afterEach, before, beforeEach, describe, it, mock } from 'node:test';
 
 import TheMovieDb from '@server/api/themoviedb';
 import type {
@@ -18,6 +18,10 @@ import OverrideRule from '@server/entity/OverrideRule';
 import Season from '@server/entity/Season';
 import SeasonRequest from '@server/entity/SeasonRequest';
 import { User } from '@server/entity/User';
+import {
+  librarySources,
+  resetLibraryAccessCache,
+} from '@server/lib/libraryAccess';
 import { Permission } from '@server/lib/permissions';
 import type { RadarrSettings, SonarrSettings } from '@server/lib/settings';
 import { getSettings } from '@server/lib/settings';
@@ -2014,6 +2018,61 @@ describe('DELETE /request/:requestId, orphaned season status reset', () => {
 });
 
 describe('per-owner library fan-out', () => {
+  // A title can only be copied from a library the person can see: these are in
+  // the demo user's own. A friend has them too, so the demo user's copy isn't
+  // the last one and can be taken out.
+  const originals = { ...librarySources };
+  beforeEach(() => {
+    librarySources.loadIndex = async () => ({
+      sections: [
+        { key: '1', owner: 'demo' },
+        { key: '2', owner: 'demo' },
+        { key: '3', owner: 'friend' },
+        { key: '4', owner: 'friend' },
+      ],
+      entries: [
+        ['1', '2'],
+        ['3', '4'],
+      ].flatMap(([movies, shows]) => [
+        ...[999123, 998822, 999124, 999125, 999127, 987654, 87234, 87777].map(
+          (tmdbId) => ({
+            section: movies,
+            type: MediaType.MOVIE,
+            tmdbId,
+            addedAt: 1,
+          })
+        ),
+        ...[999123, 998821, 999125].map((tmdbId) => ({
+          section: shows,
+          type: MediaType.TV,
+          tmdbId,
+          addedAt: 1,
+        })),
+        ...[998821, 765432].map((tvdbId) => ({
+          section: shows,
+          type: MediaType.TV,
+          tvdbId,
+          addedAt: 1,
+        })),
+      ]),
+    });
+    librarySources.loadShared = async () => new Map();
+    resetLibraryAccessCache();
+  });
+  afterEach(() => {
+    Object.assign(librarySources, originals);
+    resetLibraryAccessCache();
+  });
+
+  it('copies only titles in a library they can see', async () => {
+    const demo = await loginAs('demo@seerr.dev', 'test1234');
+    const res = await demo
+      .post('/request/fanout')
+      .send({ mediaType: 'movie', tmdbId: 555001 });
+    assert.strictEqual(res.status, 403);
+    assert.match(res.body.message, /library you can see/);
+  });
+
   it('separates unseen movie and TV titles with the same numeric ID', async () => {
     const demo = await loginAs('demo@seerr.dev', 'test1234');
     const movie = await demo
@@ -2266,7 +2325,9 @@ describe('per-owner library fan-out', () => {
     assert.strictEqual(response.body.profileId, 7);
   });
 
-  it('keeps a regular requester selected profile when mapped', async () => {
+  // Only people who may pick a profile have it kept; since Seerr v3.5.2 the API
+  // ignores one from anybody else, who gets their override rule's.
+  it('keeps the profile picked with the advanced permission over the mapped one', async () => {
     configureRadarr([{ id: 1, isDefault: true }]);
     getSettings().sonarr = [];
     const user = await getRepository(User).findOneOrFail({
@@ -2280,12 +2341,21 @@ describe('per-owner library fan-out', () => {
       })
     );
     const demo = await loginAs('demo@seerr.dev', 'test1234');
-    const response = await demo
+    const without = await demo
       .post('/request')
       .send({ mediaType: 'movie', mediaId: 998803, profileId: 9 });
-    assert.strictEqual(response.status, 201, JSON.stringify(response.body));
-    assert.strictEqual(response.body.profileId, 9);
+    assert.strictEqual(without.status, 201, JSON.stringify(without.body));
+    assert.strictEqual(without.body.profileId, 7);
+
+    user.permissions |= Permission.REQUEST_ADVANCED;
+    await getRepository(User).save(user);
+    const picked = await demo
+      .post('/request')
+      .send({ mediaType: 'movie', mediaId: 998804, profileId: 9 });
+    assert.strictEqual(picked.status, 201, JSON.stringify(picked.body));
+    assert.strictEqual(picked.body.profileId, 9);
   });
+
   it('isolates a self-service intent by owner and toggles removal', async () => {
     const demo = await loginAs('demo@seerr.dev', 'test1234');
     const admin = await loginAs('admin@seerr.dev', 'test1234');
@@ -2438,7 +2508,7 @@ describe('per-owner library fan-out', () => {
     );
     const removal = await demo
       .post('/request/fanout')
-      .send({ mediaType: 'tv', tvdbId: 765432 });
+      .send({ mediaType: 'tv', tmdbId: 765431, tvdbId: 765432 });
     assert.strictEqual(removal.status, 200);
     assert.strictEqual(removal.body.status, 'remove_pending');
     assert.strictEqual(

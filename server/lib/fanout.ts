@@ -74,7 +74,8 @@ export async function resolveOwner(
   const self = currentOwner(user);
   if (!self) throw new FanoutError(401, 'You must be logged in.');
   if (!requested || normalizeOwner(requested) === self) return self;
-  if (!canManageFanout(user))
+  // Only a request manager: a person's own library comes from their session.
+  if (!user?.hasPermission(Permission.MANAGE_REQUESTS))
     throw new FanoutError(
       403,
       'You do not have permission to manage another library.'
@@ -283,7 +284,10 @@ export async function fanoutStatus(
     requestedAt: isoTime(latest?.requestedAt ?? latest?.createdAt),
     waitingSeconds: waitingSeconds(latest),
     help: help.get(resolved) ?? null,
-    globallyAvailable: ids.media?.status === MediaStatus.AVAILABLE,
+    // An ongoing show is only ever partially available; its episodes copy too.
+    globallyAvailable:
+      ids.media?.status === MediaStatus.AVAILABLE ||
+      ids.media?.status === MediaStatus.PARTIALLY_AVAILABLE,
     mediaId: ids.media?.id ?? null,
     removable:
       latest?.status === 'fulfilled' || latest?.status === 'remove_pending',
@@ -301,31 +305,48 @@ export async function fanoutOwners(
       403,
       'You do not have permission to list fan-out owners.'
     );
+  if (!type || (!tmdbId && !tvdbId)) return allOwners();
+  return (await libraryLedger(type, tmdbId ?? null, tvdbId ?? null)).owners;
+}
+
+async function allOwners() {
   const users = await getRepository(User).find();
-  const owners = users
+  return users
     .map((u) => ({
       id: u.id,
       owner: currentOwner(u),
       displayName: u.displayName || u.username || u.email || String(u.id),
     }))
     .filter((u) => u.owner);
-  if (!type || (!tmdbId && !tvdbId)) return owners;
-  const ids = await context(type, tmdbId ?? null, tvdbId ?? null);
+}
+
+/** What has been asked of the copy worker for a title, for everyone; callers check permissions. */
+export async function libraryLedger(
+  type: MediaType,
+  tmdbId: number | null,
+  tvdbId: number | null
+) {
+  const owners = await allOwners();
+  const ids = await context(type, tmdbId, tvdbId);
   const rows = await rowsFor(type, ids);
   const byOwner = new Map(rows.map((row) => [row.owner, row]));
   const help = await latestHelp(type, ids);
-  return owners.map((u) => {
-    const row = byOwner.get(u.owner);
-    return {
-      ...u,
-      status: row?.status ?? 'missing',
-      desiredState: row?.desiredState ?? 'present',
-      lastError: row?.lastError ?? null,
-      requestedAt: isoTime(row?.requestedAt ?? row?.createdAt),
-      waitingSeconds: waitingSeconds(row),
-      help: help.get(u.owner) ?? null,
-    };
-  });
+  return {
+    tmdbId: ids.tmdbId,
+    tvdbId: ids.tvdbId,
+    owners: owners.map((u) => {
+      const row = byOwner.get(u.owner);
+      return {
+        ...u,
+        status: row?.status ?? 'missing',
+        desiredState: row?.desiredState ?? 'present',
+        lastError: row?.lastError ?? null,
+        requestedAt: isoTime(row?.requestedAt ?? row?.createdAt),
+        waitingSeconds: waitingSeconds(row),
+        help: help.get(u.owner) ?? null,
+      };
+    }),
+  };
 }
 
 export async function toggleFanout(
@@ -685,7 +706,7 @@ export async function requestFanoutHelp(
   const config = notifyConfig();
   if (!config) {
     status = 'send_failed';
-    sendError = 'Notify PVIBot is not set up on this server.';
+    sendError = 'Asking the AI is not set up on this server.';
   } else {
     try {
       await axios.post(
@@ -702,7 +723,7 @@ export async function requestFanoutHelp(
       );
     } catch (e) {
       status = 'send_failed';
-      sendError = 'PVIBot could not be reached.';
+      sendError = 'The AI could not be reached.';
       logger.warn('Notify PVIBot failed', {
         label: 'Fan-out',
         helpId,

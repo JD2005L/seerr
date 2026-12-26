@@ -4,38 +4,27 @@
 // "Processing" for weeks). The Media Pipeline tracks every request to Plex and
 // writes plain-English headline/detail lines for the TV app; this reads them
 // so the Seerr pages can show the same thing. Config:
-// ${CONFIG_DIRECTORY}/levac-pipeline.json = {"url": "...", "key": "..."}.
-// No file means the feature is off and nothing extra is shown.
+// ${CONFIG_DIRECTORY}/levac-pipeline.json = {"url": "...", "key": "...",
+// "controlKey": "..."}. No file means the feature is off and nothing extra is
+// shown; no controlKey means status only (see pipelineClient.ts).
 import { MediaRequestStatus } from '@server/constants/media';
 import { getRepository } from '@server/datasource';
 import { MediaRequest } from '@server/entity/MediaRequest';
 import type { User } from '@server/entity/User';
+import type {
+  PipelineAiNote,
+  PipelineAiRun,
+  PipelineRequestActions,
+  PipelineResult,
+  PipelineStatus,
+  PipelineStep,
+} from '@server/interfaces/api/pipelineInterfaces';
 import { ownerFromPath, type LibraryAccess } from '@server/lib/libraryAccess';
 import logger from '@server/logger';
 import axios from 'axios';
 import { readFileSync } from 'fs';
 import path from 'path';
 import { In } from 'typeorm';
-
-/** What the pages need of one pipeline row; no internal fields. */
-export interface PipelineStatus {
-  requestId: number;
-  stage: string;
-  headline: string | null;
-  detail: string | null;
-  /** 0 to 1 while downloading. */
-  progress: number | null;
-  etaSeconds: number | null;
-  /** Bytes per second. */
-  speed: number | null;
-  unreleased: boolean;
-  comesOut: string | null;
-  /** 0 to 1 while copying into the library. */
-  transferProgress: number | null;
-  transferSpeed: number | null;
-  problem: string | null;
-  hermes: { state: string; note: string | null } | null;
-}
 
 export interface PipelineRow {
   id: number;
@@ -49,15 +38,32 @@ export interface PipelineRow {
   comesOut?: string | null;
   transferProgress?: number | null;
   transferSpeed?: number | null;
-  problem?: { kind?: string; text?: string } | null;
-  hermes?: { state?: string; note?: string | null } | null;
+  problem?: { kind?: string; text?: string; since?: string | null } | null;
+  hermes?: RawAiNote | null;
+  hermesTold?: boolean;
+  ai?: { [K in keyof PipelineAiRun]?: unknown } | null;
+  forge?: { step?: string | null; progress?: number | null } | null;
+  steps?: Partial<PipelineStep>[];
+  createdAt?: string | null;
   done?: boolean;
   declined?: boolean;
+  /** The title in the requester's own Plex library, once it's there. */
+  ratingKey?: string | null;
+  owner?: string | null;
+  type?: string;
+  tmdbId?: number | null;
+  /** A show asked for an episode at a time; null for whole seasons. */
+  plan?: Record<string, unknown> | null;
+  // Single-request reads only.
+  timeline?: { at?: string | null; kind?: string; text?: string }[];
+  hermesLog?: RawAiNote[];
 }
 
-export type PipelineResult =
-  | { available: true; statuses: PipelineStatus[]; stale: boolean }
-  | { available: false; statuses: [] };
+interface RawAiNote {
+  state?: string;
+  note?: string | null;
+  at?: string | null;
+}
 
 const CONFIG_PATH = process.env.CONFIG_DIRECTORY
   ? `${process.env.CONFIG_DIRECTORY}/levac-pipeline.json`
@@ -67,7 +73,15 @@ const FRESH_MS = 10_000;
 const STALE_MS = 5 * 60_000;
 const TIMEOUT_MS = 8_000;
 
-export function pipelineConfig(): { url: string; key: string } | null {
+export interface PipelineConfig {
+  url: string;
+  /** Reads the request list and single requests. */
+  key: string;
+  /** May also act on requests and titles; optional. */
+  controlKey?: string;
+}
+
+export function pipelineConfig(): PipelineConfig | null {
   try {
     const config = JSON.parse(readFileSync(CONFIG_PATH, 'utf8'));
     return config?.url && config?.key ? config : null;
@@ -93,10 +107,22 @@ async function fetchRows(config: {
   return rows;
 }
 
-/** Swappable in tests. */
-export const pipelineSources = { config: pipelineConfig, fetchRows };
+/** One request with its timeline and the AI's log; the read key may do this too. */
+async function fetchRow(id: number): Promise<PipelineRow> {
+  const config = pipelineSources.config();
+  if (!config) throw new Error('no pipeline configured');
+  const res = await axios.get(
+    `${config.url.replace(/\/+$/, '')}/api/requests/${id}`,
+    { headers: { 'X-Api-Key': config.key }, timeout: TIMEOUT_MS }
+  );
+  if (res.data?.id !== id) throw new Error('unexpected pipeline response');
+  return res.data;
+}
 
-let cache: { rows: PipelineRow[]; at: number } | null = null;
+/** Swappable in tests. */
+export const pipelineSources = { config: pipelineConfig, fetchRows, fetchRow };
+
+let cache: { rows: PipelineRow[]; at: number; old?: boolean } | null = null;
 let loading: Promise<PipelineRow[]> | null = null;
 
 export function resetPipelineCache(): void {
@@ -116,7 +142,7 @@ export async function pipelineRows(): Promise<{
   const config = pipelineSources.config();
   if (!config) return null;
   const now = Date.now();
-  if (cache && now - cache.at < FRESH_MS)
+  if (cache && !cache.old && now - cache.at < FRESH_MS)
     return { rows: cache.rows, stale: false };
   if (!loading) {
     loading = pipelineSources
@@ -141,12 +167,79 @@ export async function pipelineRows(): Promise<{
   }
 }
 
-export function trim(row: PipelineRow): PipelineStatus {
+/** Something changed: read the list again next time, but keep it if that fails. */
+export function expirePipelineRows(): void {
+  if (cache) cache.old = true;
+}
+
+/** One request as just read or changed, so every card shows it at once. */
+export function rememberPipelineRow(row: PipelineRow): void {
+  if (!cache || !Number.isSafeInteger(row?.id)) return;
+  cache.rows = cache.rows.map((r) => (r.id === row.id ? row : r));
+}
+
+const AI_PHASES = ['sent', 'picked_up', 'working', 'failed', 'done'];
+const STEP_STATES = ['done', 'current', 'todo'];
+
+// What the pipeline says is written for people, except where it passes on what
+// another service answered: addresses, links and keys are cut out.
+const PRIVATE =
+  /\w+:\/\/\S+|\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b|\b\w*api_?key\w*\b\S*/gi;
+
+export function plainText(value: unknown, max = 300): string | null {
+  if (typeof value !== 'string') return null;
+  return (
+    value.replace(PRIVATE, '…').replace(/\s+/g, ' ').trim().slice(0, max) ||
+    null
+  );
+}
+
+const text = (value: unknown) =>
+  typeof value === 'string' && value.trim() ? value : null;
+const number = (value: unknown) =>
+  typeof value === 'number' && Number.isFinite(value) ? value : null;
+
+export function aiNote(raw: RawAiNote | null | undefined) {
+  return raw?.state
+    ? ({
+        state: raw.state,
+        note: plainText(raw.note),
+        at: raw.at ?? null,
+      } satisfies PipelineAiNote)
+    : null;
+}
+
+function aiRun(raw: PipelineRow['ai']): PipelineAiRun | null {
+  if (!raw || !AI_PHASES.includes(raw.phase as string)) return null;
+  return {
+    phase: raw.phase as PipelineAiRun['phase'],
+    sentAt: text(raw.sentAt),
+    pickedUpAt: text(raw.pickedUpAt),
+    startedAt: text(raw.startedAt),
+    action: plainText(raw.action, 160),
+    actionLimitSec: number(raw.actionLimitSec),
+    lastBeatAt: text(raw.lastBeatAt),
+    reason: plainText(raw.reason),
+    answer: plainText(raw.answer, 1000),
+  };
+}
+
+export const NO_ACTIONS: PipelineRequestActions = {
+  recheck: false,
+  askAi: null,
+  chooseDownload: false,
+  cancel: false,
+};
+
+export function trim(
+  row: PipelineRow,
+  actions: PipelineRequestActions = NO_ACTIONS
+): PipelineStatus {
   return {
     requestId: row.id,
     stage: row.stage ?? 'requested',
     headline: row.headline ?? null,
-    detail: row.detail ?? null,
+    detail: plainText(row.detail),
     progress: row.progress ?? null,
     etaSeconds: row.etaSeconds ?? null,
     speed: row.speed ?? null,
@@ -154,12 +247,47 @@ export function trim(row: PipelineRow): PipelineStatus {
     comesOut: row.comesOut ?? null,
     transferProgress: row.transferProgress ?? null,
     transferSpeed: row.transferSpeed ?? null,
-    problem: row.problem?.text ?? null,
-    hermes: row.hermes?.state
-      ? { state: row.hermes.state, note: row.hermes.note ?? null }
+    problem: plainText(row.problem?.text, 1000),
+    problemSince: row.problem?.since ?? null,
+    hermes: aiNote(row.hermes),
+    aiTold: !!row.hermesTold,
+    ai: aiRun(row.ai),
+    forge: row.forge?.step
+      ? { step: row.forge.step, progress: number(row.forge.progress) }
       : null,
+    steps: (Array.isArray(row.steps) ? row.steps : [])
+      .filter((s) => s?.key && s.label && STEP_STATES.includes(s.state ?? ''))
+      .map((s) => ({
+        key: s.key as string,
+        label: s.label as string,
+        state: s.state as PipelineStep['state'],
+        at: s.at ?? null,
+      })),
+    createdAt: row.createdAt ?? null,
+    done: !!row.done,
+    actions,
   };
 }
+
+/** Open requests with a problem: the Requests page's Stuck filter. */
+export async function stuckRequestIds(): Promise<number[]> {
+  const got = await pipelineRows();
+  return (got?.rows ?? [])
+    .filter(
+      (r) =>
+        Number.isSafeInteger(r.id) && r.problem?.text && !r.done && !r.declined
+    )
+    .map((r) => r.id);
+}
+
+/**
+ * Seerr statuses worth following. Seerr calls a request completed once anyone
+ * has the title, which can be long before it reaches the person who asked.
+ */
+export const FOLLOWED = [
+  MediaRequestStatus.APPROVED,
+  MediaRequestStatus.COMPLETED,
+];
 
 /** Their own requests, or ones for a library they can see; null access = all. */
 export function canSeeRequest(
@@ -180,7 +308,11 @@ export function canSeeRequest(
 export async function pipelineStatusesFor(
   user: User | undefined,
   access: LibraryAccess | null,
-  requestIds?: number[]
+  requestIds?: number[],
+  actionsFor?: (
+    request: MediaRequest,
+    row: PipelineRow
+  ) => PipelineRequestActions
 ): Promise<PipelineResult> {
   const got = await pipelineRows();
   if (!got) return { available: false, statuses: [] };
@@ -194,7 +326,13 @@ export async function pipelineStatusesFor(
   );
   if (!rows.length) return { available: true, statuses: [], stale: got.stale };
   const found = await getRepository(MediaRequest).find({
-    select: { id: true, status: true, rootFolder: true },
+    select: {
+      id: true,
+      status: true,
+      rootFolder: true,
+      type: true,
+      is4k: true,
+    },
     relations: { requestedBy: true },
     where: { id: In(rows.map((r) => r.id)) },
   });
@@ -204,7 +342,7 @@ export async function pipelineStatusesFor(
       const req = byId.get(row.id);
       return (
         req &&
-        req.status === MediaRequestStatus.APPROVED &&
+        FOLLOWED.includes(req.status) &&
         canSeeRequest(
           { requestedById: req.requestedBy?.id, rootFolder: req.rootFolder },
           user,
@@ -212,6 +350,9 @@ export async function pipelineStatusesFor(
         )
       );
     })
-    .map(trim);
+    .map((row) => {
+      const req = byId.get(row.id);
+      return trim(row, req && actionsFor?.(req, row));
+    });
   return { available: true, statuses, stale: got.stale };
 }

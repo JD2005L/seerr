@@ -12,6 +12,7 @@ import PlexTvAPI from '@server/api/plextv';
 import { MediaType } from '@server/constants/media';
 import { getRepository } from '@server/datasource';
 import Media from '@server/entity/Media';
+import OverrideRule from '@server/entity/OverrideRule';
 import { User } from '@server/entity/User';
 import {
   canManageFanout,
@@ -314,6 +315,24 @@ export async function libraryIndex(): Promise<LibraryIndex | null> {
   );
 }
 
+/**
+ * The same, read from Plex now: libraryIndex may answer with a list up to a day
+ * old, which is no basis for taking a copy out. Null when Plex can't be read.
+ */
+export async function freshLibraryIndex(): Promise<LibraryIndex | null> {
+  try {
+    const value = await librarySources.loadIndex();
+    indexCache = { value, at: Date.now() / 1000 };
+    return value;
+  } catch (e) {
+    logger.warn(
+      `Library access: could not read the Plex libraries: ${(e as Error)?.message}`,
+      { label: 'Library Access' }
+    );
+    return null;
+  }
+}
+
 export async function sharedSections(): Promise<SharedSections | null> {
   return cached(
     () => sharedCache,
@@ -336,6 +355,26 @@ export async function libraryAccess(
   if (user && (user.id === 1 || canManageFanout(user))) return null;
   const [index, shared] = await Promise.all([libraryIndex(), sharedSections()]);
   return accessFor(user, index ?? { sections: [], entries: [] }, shared);
+}
+
+/**
+ * Whether [user], as about to be saved, would take over a library that isn't
+ * theirs. A person's name says which library is their own (currentOwner), and
+ * they can change that name themselves: without this, calling yourself "robin"
+ * would let you change, or delete from, Robin's library.
+ */
+export async function claimsAnotherLibrary(
+  user: User,
+  ownerBefore: string
+): Promise<boolean> {
+  const owner = currentOwner(user);
+  if (!owner || owner === ownerBefore) return false;
+  const users = await getRepository(User).find();
+  if (users.some((u) => u.id !== user.id && currentOwner(u) === owner))
+    return true;
+  const rules = await getRepository(OverrideRule).find();
+  if (rules.some((r) => ownerFromPath(r.rootFolder) === owner)) return true;
+  return !!(await libraryIndex())?.sections.some((s) => s.owner === owner);
 }
 
 /** "Recently Added" for someone limited to their libraries. */
