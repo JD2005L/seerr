@@ -35,6 +35,7 @@ import {
   resolveOwner,
 } from '@server/lib/fanout';
 import { libraryAccess, requestOwnerPatterns } from '@server/lib/libraryAccess';
+import { keepOwnDestination } from '@server/lib/ownDestination'; // Levac fork
 import { Permission } from '@server/lib/permissions';
 import { PipelineError } from '@server/lib/pipelineClient'; // Levac fork
 import { stuckRequestIds } from '@server/lib/pipelineStatus'; // Levac fork
@@ -501,7 +502,13 @@ requestRoutes.post<never, MediaRequest, MediaRequestBody>(
         });
       }
       const request = await MediaRequest.request(
-        await applyDestination(req.body),
+        // Levac fork: into their own library, whatever root folder was sent.
+        await keepOwnDestination(
+          await applyDestination(req.body),
+          req.user,
+          req.body.mediaType,
+          !!req.body.is4k
+        ),
         req.user
       );
 
@@ -689,6 +696,15 @@ requestRoutes.put<{ requestId: string }>(
             message: 'Only pending requests can be modified.',
           });
         }
+
+        // Levac fork: into their own library, whatever root folder was sent.
+        if (req.user)
+          req.body = await keepOwnDestination(
+            req.body,
+            req.user,
+            request.type,
+            request.is4k
+          );
 
         const previousOwnerId = request.requestedBy.id;
         let requestUser = request.requestedBy;

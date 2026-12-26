@@ -15,7 +15,7 @@ import { checkAvatarChanged } from '@server/routes/avatarproxy';
 import { ApiError } from '@server/types/error';
 import { getAppVersion } from '@server/utils/appVersion';
 import { getHostname } from '@server/utils/getHostname';
-import axios from 'axios';
+import axios, { type AxiosError } from 'axios';
 import { Router } from 'express';
 import net from 'net';
 import validator from 'validator';
@@ -67,6 +67,29 @@ authRoutes.get('/me', isAuthenticated(), async (req, res) => {
   });
 });
 
+/**
+ * Levac fork: the token to keep for user 1 after a sign-in with [offered].
+ * Library sync, sharing and everybody's sign-in check run on the stored one, and
+ * a TV's token dies when that TV is signed out of Plex. So a stored token that
+ * still works stays; only one Plex itself refuses is replaced.
+ */
+async function mainTokenToKeep(
+  stored: string | null | undefined,
+  offered: string,
+  plexId: number
+): Promise<string> {
+  if (!stored || stored === offered) return offered;
+  try {
+    const owner = await new PlexTvAPI(stored).getUser();
+    return owner.id === plexId ? stored : offered;
+  } catch (e) {
+    const status = ((e as Error).cause as AxiosError | undefined)?.response
+      ?.status;
+    // Plex being slow or down says nothing about the token.
+    return status === 401 || status === 403 ? offered : stored;
+  }
+}
+
 authRoutes.post('/plex', async (req, res, next) => {
   const settings = getSettings();
   const userRepository = getRepository(User);
@@ -91,14 +114,16 @@ authRoutes.post('/plex', async (req, res, next) => {
     const plextv = new PlexTvAPI(body.authToken);
     const account = await plextv.getUser();
 
+    // Levac fork: a Plex Home managed user has no email. A blank one says
+    // nothing about who they are, so it never matches an account.
+    const email = account.email?.trim().toLowerCase() || null;
+
     // Next let's see if the user already exists
-    let user = await userRepository
+    const userQuery = userRepository
       .createQueryBuilder('user')
-      .where('user.plexId = :id', { id: account.id })
-      .orWhere('user.email = :email', {
-        email: account.email.toLowerCase(),
-      })
-      .getOne();
+      .where('user.plexId = :id', { id: account.id });
+    if (email) userQuery.orWhere('user.email = :email', { email });
+    let user = await userQuery.getOne();
 
     if (!user && !(await userRepository.count())) {
       user = new User({
@@ -139,7 +164,7 @@ authRoutes.post('/plex', async (req, res, next) => {
 
       if (
         account.id === mainUser.plexId ||
-        (account.email === mainUser.email && !mainUser.plexId) ||
+        (email && account.email === mainUser.email && !mainUser.plexId) ||
         (await mainPlexTv.checkUserAccess(account.id))
       ) {
         if (user) {
@@ -158,16 +183,40 @@ authRoutes.post('/plex', async (req, res, next) => {
           }
 
           const newlyLinked = !user.plexId;
-          user.plexToken = body.authToken;
+          // Levac fork: a TV's sign-in must not cost user 1 a working token.
+          user.plexToken =
+            user.id === mainUser.id
+              ? await mainTokenToKeep(
+                  mainUser.plexToken,
+                  body.authToken,
+                  account.id
+                )
+              : body.authToken;
           user.plexId = account.id;
           user.avatar = account.thumb;
-          user.email = account.email;
-          user.plexUsername = account.username;
+          // Levac fork: a managed user has neither; keep what is there.
+          user.email = email ? account.email : user.email;
+          user.plexUsername = account.username || user.plexUsername;
           user.userType = UserType.PLEX;
 
           await userRepository.save(user);
           // Levac fork: set a newly linked person up (never blocks sign-in).
           if (newlyLinked) triggerUserSetup();
+        } else if (!email) {
+          // Levac fork: accounts are told apart by email, so there is nothing
+          // to make a new one from.
+          logger.warn(
+            'Failed sign-in attempt by a Plex Home managed user who is not linked to a Seerr user',
+            {
+              label: 'API',
+              ip: req.ip,
+              plexId: account.id,
+            }
+          );
+          return next({
+            status: 403,
+            message: 'Access denied.',
+          });
         } else if (!settings.main.newPlexLogin) {
           logger.warn(
             'Failed sign-in attempt by unimported Plex user with access to the media server',

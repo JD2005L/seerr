@@ -18,6 +18,8 @@ import type {
   PipelineReleaseSearch,
   PipelineRequestActions,
   PipelineRequestDetail,
+  PipelineRequestInfo,
+  PipelineRequestList,
   PipelineResult,
   PipelineTitle,
 } from '@server/interfaces/api/pipelineInterfaces';
@@ -27,6 +29,7 @@ import {
   PipelineError,
   pipelineActions,
   pipelineClient,
+  pipelineFailure,
   requireAction,
   type PipelineAction,
   type RawRelease,
@@ -46,6 +49,7 @@ import {
 } from '@server/lib/pipelineStatus';
 import logger from '@server/logger';
 import { createHash } from 'crypto';
+import { In } from 'typeorm';
 
 const LABEL = 'Pipeline Control';
 
@@ -207,16 +211,43 @@ function detail(id: number): Promise<PipelineRow> {
   return row;
 }
 
+const APPROVAL: Record<MediaRequestStatus, PipelineRequestInfo['approval']> = {
+  [MediaRequestStatus.PENDING]: 'pending',
+  [MediaRequestStatus.APPROVED]: 'approved',
+  [MediaRequestStatus.COMPLETED]: 'approved',
+  [MediaRequestStatus.DECLINED]: 'declined',
+  [MediaRequestStatus.FAILED]: 'failed',
+};
+
+function toInfo(
+  user: User,
+  request: MediaRequest,
+  row: PipelineRow,
+  can: ReadonlySet<PipelineAction>
+): PipelineRequestInfo {
+  const owner = ownerFromPath(request.rootFolder) ?? row.owner ?? null;
+  // Others who can see the library learn whose it is, not who asked.
+  const theirs = ownsOrManages(user, request);
+  return {
+    ...trim(row, requestActions(user, request, row, can)),
+    type: request.type === MediaType.MOVIE ? 'movie' : 'tv',
+    tmdbId: request.media?.tmdbId ?? null,
+    mine: request.requestedBy?.id === user.id,
+    approval: APPROVAL[request.status],
+    library: owner ? ownerLabel(owner) : null,
+    requestedBy: (theirs && request.requestedBy?.displayName) || null,
+    ratingKey: (theirs && row.ratingKey) || null,
+  };
+}
+
 function toDetail(
   user: User,
   request: MediaRequest,
   row: PipelineRow,
   can: ReadonlySet<PipelineAction>
 ): PipelineRequestDetail {
-  const owner = ownerFromPath(request.rootFolder) ?? row.owner ?? null;
   return {
-    ...trim(row, requestActions(user, request, row, can)),
-    library: owner ? ownerLabel(owner) : null,
+    ...toInfo(user, request, row, can),
     aiLog: (row.hermesLog ?? []).flatMap((n) => aiNote(n) ?? []),
     timeline: (row.timeline ?? []).flatMap((e) => {
       const text = plainText(e?.text);
@@ -280,6 +311,66 @@ export async function titlePipeline(
     ),
     tools,
   };
+}
+
+/** Every request the pipeline knows (90 days) that this person can see, newest first. */
+export async function requestList(user: User): Promise<PipelineRequestList> {
+  const [access, can, got] = await Promise.all([
+    libraryAccess(user),
+    pipelineActions(),
+    pipelineRows(),
+  ]);
+  if (!got) return { available: false, requests: [] };
+  const rows = new Map(
+    got.rows
+      .filter((r) => Number.isSafeInteger(r.id) && !r.declined)
+      .map((r) => [r.id, r])
+  );
+  const found = await getRepository(MediaRequest).find({
+    where: {
+      id: In([...rows.keys()]),
+      status: In([...FOLLOWED, MediaRequestStatus.PENDING]),
+    },
+    order: { id: 'DESC' },
+  });
+  return {
+    available: true,
+    stale: got.stale,
+    requests: found.flatMap((request) => {
+      const row = rows.get(request.id);
+      return row &&
+        canSeeRequest(
+          {
+            requestedById: request.requestedBy?.id,
+            rootFolder: request.rootFolder,
+          },
+          user,
+          access
+        )
+        ? [toInfo(user, request, row, can)]
+        : [];
+    }),
+  };
+}
+
+/** One request with its history. To have it looked at again first: recheckRequest. */
+export async function requestDetail(
+  user: User,
+  id: number
+): Promise<PipelineRequestDetail> {
+  const request = await visibleRequest(user, id);
+  if (!pipelineSources.config())
+    throw new PipelineError(404, "That isn't available here yet.");
+  const can = await pipelineActions();
+  let row: PipelineRow | undefined;
+  try {
+    row = await detail(id);
+  } catch (e) {
+    // The list may still have it, without the history.
+    row = (await pipelineRows())?.rows.find((r) => r.id === id);
+    if (!row) throw pipelineFailure(e, `GET /api/requests/${id}`);
+  }
+  return toDetail(user, request, row, can);
 }
 
 export function mayRequestShows(user: User): boolean {

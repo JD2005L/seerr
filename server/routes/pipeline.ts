@@ -11,6 +11,8 @@ import {
   cancelRequest,
   grabRelease,
   recheckRequest,
+  requestDetail,
+  requestList,
   searchReleases,
   statusesFor,
   titlePipeline,
@@ -18,7 +20,9 @@ import {
 import { askForEpisodes, showEpisodes } from '@server/lib/showEpisodes';
 import {
   changeLibraries,
+  deleteStatus,
   deleteTitle,
+  libraryTitles,
   setShowFollow,
   showFollow,
   titleLibraries,
@@ -139,7 +143,25 @@ pipelineRoutes.get('/', async (req, res) => {
   }
 });
 
+// The next two are the Levac TV app's lists (fork/TV-API.md).
+pipelineRoutes.get(
+  '/requests',
+  answer((user) => requestList(user))
+);
+
+pipelineRoutes.get(
+  '/libraries',
+  answer((user) => libraryTitles(user))
+);
+
 // ---------------------------------------------------------------- one request
+
+pipelineRoutes.get(
+  '/requests/:requestId',
+  answer((user, req) =>
+    requestDetail(user, id(req.params.requestId, 'request ID'))
+  )
+);
 
 pipelineRoutes.post(
   '/requests/:requestId/recheck',
@@ -275,6 +297,17 @@ pipelineRoutes.post(
       ),
     };
   })
+);
+
+pipelineRoutes.get(
+  '/title/:mediaType/:tmdbId/delete',
+  answer((user, req) =>
+    deleteStatus(
+      user,
+      mediaType(req.params.mediaType),
+      id(req.params.tmdbId, 'title ID')
+    )
+  )
 );
 
 // {whole, owner?}: whole is whether the person was told the files go too.

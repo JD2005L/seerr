@@ -1,0 +1,177 @@
+# Levac TV over Seerr
+
+What the Levac TV app calls once it has no API keys: each profile signs in with
+its own Plex token and uses the session cookie. The server works out who is
+asking from the cookie on every call. Paths are under `/api/v1`. The tests that
+hold this table are `server/routes/tvApp.test.ts` and `levactv.test.ts`.
+
+"Manager" means Seerr's Manage Requests permission (admins have it). "Can see
+the request" means it is their own, or it goes to a library Plex shares with
+them.
+
+## Signing in
+
+| | |
+| --- | --- |
+| Sign in | `POST /auth/plex` `{"authToken": "<the profile's Plex token>"}`: the user, and a `connect.sid` cookie |
+| Who am I | `GET /auth/me`: `id`, `displayName`, `permissions`. Replaces matching the profile against the user list |
+
+- **One cookie jar per profile.** Signing in again with the same cookie turns
+  that session into the other person.
+- **Keep the cookie, sign in rarely.** The cookie runs out 30 days after the
+  sign-in and is not renewed by using it. On the server the session lasts 30
+  days from its last use. So a TV signs in again about once a month: do it when
+  the cookie has run out, or when `GET /auth/me` answers 401 or 403, then repeat
+  the call once.
+- **403 has two meanings.** No cookie at all is a 401. A cookie that ran out is
+  a 403, the same as "not allowed". Ask `GET /auth/me` which it is: it always
+  answers 200 for somebody signed in.
+- **Sign-in answers.** 403: Plex doesn't share the server with them, or they
+  have no Seerr user (new people are not added by signing in while
+  `newPlexLogin` is off). 500: Plex refused the token or was away; get a new
+  token before trying again, and wait longer each time.
+- **Rate limits.** Seerr has none on sign-in or on any route here. Each sign-in
+  makes two or three calls to plex.tv, so don't sign in on every start.
+- **CSRF protection.** If it is ever turned on in Seerr's network settings,
+  every POST also needs the `XSRF-TOKEN` cookie's value in an `X-XSRF-TOKEN`
+  header.
+- **User 1.** Library sync, sharing and everybody's sign-in check use the
+  administrator's stored Plex token. A TV's sign-in no longer replaces it while
+  it works; it is only replaced once Plex refuses it (401 or 403).
+
+### Plex Home managed users (a child's profile without an email)
+
+`/auth/plex` takes a managed user's switched token only if a Seerr user already
+has that managed user's Plex id. Seerr has no way to make that link: importing
+from Plex skips accounts without an email, linking an account compares emails,
+and sign-in never makes a user without one. An unlinked managed user gets a 403.
+It is not known yet that plex.tv answers a switched token the way this expects:
+that needs one try with a real one.
+
+So for such a profile use `POST /auth/local` `{"email", "password"}` with the
+Seerr user's own email and password, typed in once when the TV is set up (needs
+local sign-in enabled in Seerr). The session that gives is the same, with that
+user's own permissions: their requests wait for approval. Never sign the profile
+in as a parent and send `userId`: a request made by a manager is approved at
+once.
+
+## Calls to Seerr
+
+| TV call | Session route | Who |
+| --- | --- | --- |
+| Details | `GET /movie/{tmdbId}`, `GET /tv/{tmdbId}`, `GET /tv/{tmdbId}/season/{n}` | signed in |
+| Search | `GET /search?query=` | signed in |
+| Discover | `GET /discover/...` | signed in |
+| Request | `POST /request` `{"mediaType", "mediaId", "seasons"?, "skipSearch"?}` | Request permission, quota; waits for approval unless they have auto-approve |
+| Radarr and Sonarr details | not needed | the server picks the server, folder, quality and tags |
+| List of users | not needed: `GET /auth/me` | |
+| Approve, decline | `POST /request/{id}/approve`, `/decline` | manager |
+| Waiting for approval | `GET /request?filter=pending` | their own; with Manage Requests, everybody's |
+
+- **Leave out `rootFolder`, `tags`, `serverId` and `userId`.** Whatever folder a
+  non-manager sends, the request goes to their own library, and `userId` is
+  a 403 for them, even their own. A manager may still send them.
+- Somebody with no library of their own can still ask: it goes to the Radarr or
+  Sonarr server's default folder, as on the web. Hide the button if that isn't
+  wanted; `GET /pipeline/title/.../libraries` lists none that is `mine`.
+- 409 on a movie: somebody else's request for it is still open. 202 on a show:
+  no season left to ask for. A title another library already has is copied, not
+  requested: see libraries below.
+
+## Calls to the Media Pipeline
+
+The shapes are in `server/interfaces/api/pipelineInterfaces.ts`. Errors are
+`{"message"}`, a sentence to show. 404 is also the answer for a request somebody
+can't see and for an action this pipeline doesn't have; 503 means the pipeline
+was away.
+
+| TV call | Session route | Who |
+| --- | --- | --- |
+| Requests list | `GET /pipeline/requests` (new) | signed in; the ones they can see |
+| One request | `GET /pipeline/requests/{id}` (new) | can see the request |
+| One request, refreshed | `POST /pipeline/requests/{id}/recheck`, then the GET | can see the request |
+| Title lookup | `GET /pipeline/title/{movie or tv}/{tmdbId}` | signed in; the requests they can see |
+| Alert (ask the AI) | `POST /pipeline/requests/{id}/alert` | can see the request |
+| Releases | `GET /pipeline/requests/{id}/releases`, `?fresh=1`, `?poll=1` | requester or manager, if auto-approved for that type; approved requests only |
+| Grab | `POST /pipeline/requests/{id}/grab` `{"release"}` | the same |
+| Cancel | `POST /pipeline/requests/{id}/cancel` | requester or manager |
+| Libraries index | `GET /pipeline/libraries` (new) | signed in; the libraries they can see |
+| One title's libraries | `GET /pipeline/title/{type}/{tmdbId}/libraries` | signed in; the libraries they can see |
+| Add, remove | `POST` the same `{"want": "add" or "remove", "owners"?}` | their own library; any for a manager. To add, the title must be in a library they can see. Never removes the last copy |
+| Follow | `GET`, `POST /pipeline/title/tv/{tmdbId}/follow` `{"follow": true}` | owner of a library the show is in, or a manager |
+| Delete a title | `POST /pipeline/title/{type}/{tmdbId}/delete` `{"whole", "owner"?}` | their own copy; any for a manager. The last copy: managers only |
+| Delete status | `GET` the same (new) | that library's owner, or a manager |
+| Episodes, read | `GET /pipeline/title/tv/{tmdbId}/episodes` | permission to request shows |
+| Episodes, ask | `POST` the same `{"seasons"?: [1], "episodes"?: [[2, 5]]}` | the same, with quota and approval as for a request |
+| IMDb score, movies | `GET /movie/{tmdbId}/ratingscombined`: `imdb.criticsScore` | signed in |
+| IMDb score, shows | none yet: `GET /tv/{tmdbId}/ratings` has Rotten Tomatoes only | |
+
+Leave out `owner`, `owners` and `userId` unless the person is a manager: without
+them it is always the caller's own, and somebody else's is a 403. A `ratingKey`
+is never read. Unknown query parameters are a 400.
+
+### Where the answers differ from the pipeline's own
+
+- **Requests**: `{available, stale, requests}`. `available: false` means the
+  pipeline is away. Each request is trimmed (`PipelineRequestInfo`):
+  - `requestId`, not `id`. `problem` is the text, with `problemSince` beside it.
+  - `approval` is `pending`, `approved`, `declined` or `failed`.
+  - `mine`, and `library` for whose library it goes to.
+  - `requestedBy` and `ratingKey` are null unless it is theirs or they are a
+    manager.
+  - `actions` says which buttons to show (`recheck`, `askAi`, `chooseDownload`,
+    `cancel`). Use it instead of working it out: the server checks the same
+    rules again.
+  - There is no title or poster: get those from the details route by `type` and
+    `tmdbId`.
+- **The list** has the last 90 days, newest first, finished and waiting ones
+  included, declined ones not. **One request** adds `timeline` and `aiLog`.
+- **Title lookup**: `{available, requests, tools}`, with full requests, and
+  `tools.episodes` and `tools.follow` for which controls to offer.
+- **Recheck** answers `{headline, problem}` only. **Alert** and **cancel**:
+  `{ok: true}`. **Grab**: `{title}`.
+- **Releases** can take minutes: `{searching: true, startedAt}` means ask again
+  with `?poll=1`; `{searching: false, searchedAt, releases}` is the result. Grab
+  sends a result's `id` as `release`, not a `guid` and `indexerId`; it is good
+  for 10 minutes.
+- **Libraries index**: `{titles: [{type, tmdb, owners, follow}]}`, with only the
+  libraries they can see, and `follow` null unless the show is in theirs.
+- **One title's libraries**: `{libraries, job}`. Each has `mine`, `has`,
+  `state`, `canAdd`, `canRemove`, `canDelete` and `lastCopy`. **Add, remove**:
+  `{results: [{owner, error}]}`; a 200 can hold an error for one library.
+- **Delete** wants `whole`: whether the person was told the files go for good
+  (`lastCopy`). 409 means that changed since, and nothing was deleted. The
+  answer (202) is the job. **Status**: `{job}`, null when nothing is being
+  deleted.
+- **Episodes**: `ShowEpisodes`, plus `note` after asking. Seasons in `wholeOnly`
+  need approval and can only be asked for whole.
+
+## App updates
+
+| | |
+| --- | --- |
+| `GET /levactv/release` | `{versionCode, versionName, sha256, size, publishedAt}`, or 404 when nothing is published |
+| `GET /levactv/release/apk` | the APK, or 404 |
+
+Both for anyone signed in. The phone installer relies on these exact answers.
+
+To publish, put two files in `levac-tv/` in Seerr's config directory, readable
+by Seerr's user:
+
+1. The APK, under a new name each time (`levac-tv-13.apk`: letters, digits, `.`,
+   `_` and `-`, ending in `.apk`; no folders, no links).
+2. Then `release.json`, written under another name and renamed into place:
+
+```json
+{
+  "versionCode": 13,
+  "versionName": "1.3.0",
+  "file": "levac-tv-13.apk",
+  "sha256": "<sha256sum of the APK>",
+  "size": 12345678,
+  "publishedAt": "2026-12-01T10:00:00Z"
+}
+```
+
+If the APK's size or sha256 isn't what `release.json` says, both routes answer
+404 and the log says why (label `Levac TV Release`).

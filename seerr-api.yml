@@ -6698,6 +6698,93 @@ paths:
                   statuses:
                     type: array
                     items: { type: object }
+  /pipeline/requests:
+    get:
+      summary: Every request the caller can see, wherever it is
+      description: >-
+        Levac fork, for the Levac TV app. Unlike /pipeline it includes finished
+        requests and ones waiting for approval, and says which title each is.
+        available is false when the pipeline is not configured or unreachable.
+      tags: [request]
+      security:
+        - cookieAuth: []
+        - apiKey: []
+      responses:
+        '200':
+          description: The requests of the last 90 days, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  available: { type: boolean }
+                  stale: { type: boolean }
+                  requests:
+                    type: array
+                    items: { type: object }
+        '403':
+          description: Permission denied
+  /pipeline/libraries:
+    get:
+      summary: Every title in the libraries the caller can see
+      description: >-
+        Levac fork, for the Levac TV app. Each title names only the libraries the
+        caller can see, and follow only for a show in their own.
+      tags: [library]
+      security:
+        - cookieAuth: []
+        - apiKey: []
+      responses:
+        '200':
+          description: The titles
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  titles:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        type: { type: string, enum: [movie, tv] }
+                        tmdb: { type: integer }
+                        owners:
+                          type: array
+                          items: { type: string }
+                        follow:
+                          type: string
+                          nullable: true
+                          enum: [new, 'on', 'off']
+        '403':
+          description: Permission denied
+        '404':
+          description: Not found, not visible to the caller, or not something this pipeline can do
+        '503':
+          description: The pipeline could not be reached, or its data could not be read
+  /pipeline/requests/{requestId}:
+    get:
+      summary: One request with its history
+      tags: [request]
+      parameters:
+        - in: path
+          name: requestId
+          required: true
+          schema: { type: integer }
+      security:
+        - cookieAuth: []
+        - apiKey: []
+      responses:
+        '200':
+          description: The request, its history and the actions the caller may take
+        '400':
+          description: Invalid input
+        '403':
+          description: Permission denied
+        '404':
+          description: Not found, not visible to the caller, or not something this pipeline can do
+        '503':
+          description: The pipeline could not be reached, or its data could not be read
   /pipeline/requests/{requestId}/recheck:
     post:
       summary: Look at a request again everywhere, with a Plex scan
@@ -7077,6 +7164,33 @@ paths:
         '503':
           description: The pipeline could not be reached, or its data could not be read
   /pipeline/title/{mediaType}/{tmdbId}/delete:
+    get:
+      summary: How the delete of a title is going
+      description: job is null when nothing is being deleted, or it is not the caller's library.
+      tags: [request]
+      parameters:
+        - in: path
+          name: mediaType
+          required: true
+          schema: { type: string, enum: [movie, tv] }
+        - in: path
+          name: tmdbId
+          required: true
+          schema: { type: integer }
+      security:
+        - cookieAuth: []
+        - apiKey: []
+      responses:
+        '200':
+          description: The delete job, or null
+        '400':
+          description: Invalid input
+        '403':
+          description: Permission denied
+        '404':
+          description: Not found, not visible to the caller, or not something this pipeline can do
+        '503':
+          description: The pipeline could not be reached, or its data could not be read
     post:
       summary: Delete one library's copy of a title
       description: Own library, or any with MANAGE_REQUESTS. The last copy needs MANAGE_REQUESTS.
@@ -7888,6 +8002,49 @@ paths:
                       $ref: '#/components/schemas/CreditCrew'
                   id:
                     type: number
+  /levactv/release:
+    get:
+      summary: The current Levac TV app release
+      description: Levac fork. For anyone signed in.
+      tags: [other]
+      security:
+        - cookieAuth: []
+        - apiKey: []
+      responses:
+        '200':
+          description: The release
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  versionCode: { type: integer }
+                  versionName: { type: string }
+                  sha256: { type: string, description: Lowercase hex }
+                  size: { type: integer, description: Bytes }
+                  publishedAt: { type: string, format: date-time }
+        '403':
+          description: Not signed in
+        '404':
+          description: Nothing is published
+  /levactv/release/apk:
+    get:
+      summary: Download the current Levac TV app
+      description: Levac fork. For anyone signed in. The file /levactv/release describes.
+      tags: [other]
+      security:
+        - cookieAuth: []
+        - apiKey: []
+      responses:
+        '200':
+          description: The APK
+          content:
+            application/vnd.android.package-archive:
+              schema: { type: string, format: binary }
+        '403':
+          description: Not signed in
+        '404':
+          description: Nothing is published
   /library/mine:
     get:
       summary: Titles in the libraries the signed-in person can see

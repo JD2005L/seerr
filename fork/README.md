@@ -128,6 +128,21 @@ build), and the `watchtower` container (it only watched Seerr).
     `titleLibraries.ts`, `pipelineStatus.ts`; `src/components/MediaPipeline/`
     and `src/components/PipelineStatus/` (cards). Upstream files only get a
     line or two each.
+- **Levac TV app without keys.** The TV app signs each profile in with that
+  person's Plex token and uses the same routes as the site, with the same rules.
+  `fork/TV-API.md` lists every call, who may make it and what it answers.
+  - Added for it: `GET /pipeline/requests`, `/pipeline/requests/{id}`,
+    `/pipeline/libraries` and `/pipeline/title/{type}/{id}/delete`.
+  - The app's releases: `GET /levactv/release` and `/levactv/release/apk`, from
+    `levac-tv/release.json` and the APK beside it in the config directory. Code:
+    `server/lib/levacTvRelease.ts`, `server/routes/levactv.ts`.
+  - A request by anyone but a request manager goes to the library their override
+    rule names, even with the advanced request permission, which lets people
+    send a root folder. Code: `server/lib/ownDestination.ts`.
+  - Signing in with Plex (`server/routes/auth.ts`): user 1's stored token stays
+    while it works, so a TV signed out of Plex later can't stop library sync;
+    and a Plex Home managed user, who has no email, only ever matches a user by
+    Plex id.
 - **Levac TV branding.** `logo_stacked.svg` (login, setup, password reset)
   and `logo_full.svg` (sidebar) are the wordmark from the Levac TV app's
   "Who's watching?" screen (LevacTV `ProfilesScreen.kt`, `Wordmark()`):
@@ -179,10 +194,13 @@ build), and the `watchtower` container (it only watched Seerr).
 | Check again, Ask AI | whoever can see the request |
 | Choose a download | the requester or a request manager, if their requests of that type are auto-approved; approved requests only |
 | Cancel request | the requester or a request manager |
+| Request into a library | their own; any library for a request manager |
 | Ask for seasons or episodes | the same permission, quota and approval as the Request button |
 | Track / Stop tracking | a request manager, or the owner of the library the show is in |
 | Copy in, take out | their own library; any library for a request manager. Never the last copy |
 | Delete the last copy | a request manager |
+| See how a delete is going | the library's owner or a request manager |
+| Download the Levac TV app | anyone signed in |
 
 - "Request manager" is Seerr's Manage Requests permission (admins have it).
   The user always comes from the session; only a request manager can name
