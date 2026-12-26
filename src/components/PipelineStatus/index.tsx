@@ -3,7 +3,7 @@
 // and a menu to act on it. Title pages have more (MediaPipeline).
 import {
   aiActive,
-  aiNoteText,
+  aiLine,
   formatSpeed,
   isMoving,
   stepProgress,
@@ -31,7 +31,6 @@ const messages = defineMessages('components.PipelineStatus', {
   expected: 'Expected {date}',
   percentAt: '{percent}% at {speed}',
   percent: '{percent}%',
-  ai: 'AI: {note}',
 });
 
 const FAST_MS = 10_000;
@@ -113,8 +112,7 @@ const PipelineStatusLine = ({
           : MagnifyingGlassIcon;
   const text = [status.headline, status.detail].filter(Boolean).join(' · ');
   const badge = troubleBadge(status);
-  const note =
-    (status.ai?.phase === 'failed' && status.ai.reason) || status.hermes?.note;
+  const note = aiLine(status);
 
   return (
     <div
@@ -168,7 +166,7 @@ const PipelineStatusLine = ({
         )}
         {note && (
           <div className="mt-0.5 line-clamp-2 text-gray-300" title={note}>
-            {intl.formatMessage(messages.ai, { note: aiNoteText(note) })}
+            {note}
           </div>
         )}
       </div>

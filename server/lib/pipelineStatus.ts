@@ -40,6 +40,8 @@ export interface PipelineRow {
   transferSpeed?: number | null;
   problem?: { kind?: string; text?: string; since?: string | null } | null;
   hermes?: RawAiNote | null;
+  /** Not sent by pipelines before 1.17.1. */
+  hermesOutdated?: boolean;
   hermesTold?: boolean;
   ai?: { [K in keyof PipelineAiRun]?: unknown } | null;
   forge?: { step?: string | null; progress?: number | null } | null;
@@ -250,6 +252,7 @@ export function trim(
     problem: plainText(row.problem?.text, 1000),
     problemSince: row.problem?.since ?? null,
     hermes: aiNote(row.hermes),
+    hermesOutdated: row.hermesOutdated === true,
     aiTold: !!row.hermesTold,
     ai: aiRun(row.ai),
     forge: row.forge?.step

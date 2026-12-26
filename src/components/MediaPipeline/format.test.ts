@@ -8,8 +8,11 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   ageText,
+  aiLabel,
+  aiLine,
   aiNoteText,
   aiStatusText,
+  aiTone,
   airText,
   clockText,
   detailLine,
@@ -17,6 +20,7 @@ import {
   headline,
   isLive,
   librariesLine,
+  noteTone,
   removalText,
   requestLabel,
   seasonLine,
@@ -47,6 +51,7 @@ const status = (more: Partial<PipelineStatus> = {}): PipelineStatus => ({
   problem: null,
   problemSince: null,
   hermes: null,
+  hermesOutdated: false,
   aiTold: false,
   ai: null,
   forge: null,
@@ -244,6 +249,52 @@ describe('the AI', () => {
       }),
       "AI couldn't finish"
     );
+  });
+
+  it("doesn't say the AI fixed what is still broken", () => {
+    const resolved = { state: 'resolved', note: 'rescanned Plex', at: null };
+    const held = status({ hermes: resolved });
+    assert.deepEqual(troubleBadge(held), {
+      text: 'Fixed by AI',
+      tone: 'green',
+    });
+    assert.equal(aiLine(held), 'AI: Rescanned Plex');
+    assert.equal(aiLabel('resolved'), 'AI fixed it');
+    assert.equal(noteTone('resolved'), 'green');
+
+    const again = status({
+      hermes: resolved,
+      hermesOutdated: true,
+      problem: 'x',
+    });
+    assert.deepEqual(troubleBadge(again), { text: 'Stuck', tone: 'amber' });
+    assert.equal(aiLine(again), 'AI said it was fixed: Rescanned Plex');
+    assert.equal(aiLabel('resolved', true), 'AI said it was fixed');
+    assert.equal(noteTone('resolved', true), 'plain');
+    assert.equal(aiTone('done', true), 'plain');
+    // Nor that it is on it; what it does say about now still counts.
+    const badge = (more: Partial<PipelineStatus>) =>
+      troubleBadge({ ...again, ...more })?.text;
+    assert.equal(
+      badge({ hermes: { ...resolved, state: 'resolving' } }),
+      'Stuck'
+    );
+    assert.equal(badge({ ai: run({ phase: 'working' }) }), 'AI working');
+    assert.equal(
+      badge({ hermes: { ...resolved, state: 'needs_james' } }),
+      'Needs James'
+    );
+  });
+
+  it("passes on why the AI couldn't finish before what it said earlier", () => {
+    const hermes = { state: 'resolved', note: 'Rescanned', at: null };
+    const s = status({
+      hermes,
+      hermesOutdated: true,
+      ai: run({ phase: 'failed', reason: 'it ran out of time' }),
+    });
+    assert.equal(aiLine(s), 'AI: It ran out of time');
+    assert.equal(aiLine(status({})), null);
   });
 });
 

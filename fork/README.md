@@ -168,7 +168,8 @@ build), and the `watchtower` container (it only watched Seerr).
   its way out doesn't count as one that stays. Taking out always leaves a copy,
   whoever asks and however many libraries are named; the last one only goes
   through Delete, which also refuses when the answer changed since the person
-  confirmed.
+  confirmed. The pipeline is sent what they were told (`whole`) and checks it
+  once more.
 - `POST /request/fanout` holds everybody but request managers to the same rule.
   Managers pass because the pipeline calls it with the admin key while it takes
   out or deletes a copy itself.

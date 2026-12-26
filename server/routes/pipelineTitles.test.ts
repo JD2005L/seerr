@@ -568,6 +568,29 @@ describe('copying before the pipeline can do it', () => {
     const res = await mine();
     assert.equal(res.status, 200, res.text);
     assert.equal(res.body.desiredState, 'absent');
+    assert.equal(res.body.action, 'remove');
+    assert.equal((await ledger())[0].status, 'remove_pending');
+  });
+
+  it('does what it checked on the older route, whatever happens meanwhile', async () => {
+    both();
+    const mine = () => post(people.casey, '/request/fanout', FANOUT);
+    const set = (status: string) =>
+      datasource.query('update media_fanout_intent set status = ?', [status]);
+    assert.equal((await mine()).body.action, 'add');
+    await set('fulfilled');
+    // The worker writes to the ledger while Plex is being read for the check:
+    // deciding again afterwards would turn this removal into a copy.
+    const load = librarySources.loadIndex;
+    librarySources.loadIndex = async () => {
+      await set('error');
+      return load();
+    };
+    const res = await mine();
+    assert.equal(res.status, 200, res.text);
+    assert.equal(res.body.action, 'remove');
+    assert.equal(res.body.desiredState, 'absent');
+    assert.equal((await ledger())[0].status, 'remove_pending');
   });
 
   it("answers the pipeline's own calls there while it takes a copy out", async () => {
@@ -622,7 +645,7 @@ describe('deleting', () => {
     const res = await post(people.sam, DELETE, { whole: false });
     assert.equal(res.status, 202, res.text);
     assert.equal(res.body.state, 'deleting');
-    assert.deepEqual(deleted(), [{ owner: 'sam' }]);
+    assert.deepEqual(deleted(), [{ owner: 'sam', whole: false }]);
     // Read afresh, not from what the page saw.
     assert.ok(
       fake.calls.some((c) => c.path === `/api/libraries/tv/${SHOW}?fresh=1`)
@@ -639,7 +662,7 @@ describe('deleting', () => {
     assert.deepEqual(deleted(), []);
     const res = await post(people.jo, DELETE, { whole: true, owner: 'sam' });
     assert.equal(res.status, 202);
-    assert.deepEqual(deleted(), [{ owner: 'sam' }]);
+    assert.deepEqual(deleted(), [{ owner: 'sam', whole: true }]);
   });
 
   it("never touches someone else's library for anyone but a manager", async () => {
@@ -667,6 +690,16 @@ describe('deleting', () => {
     res = await post(people.jo, DELETE, { whole: false, owner: 'sam' });
     assert.equal(res.status, 409);
     assert.deepEqual(deleted(), []);
+  });
+
+  it('passes on why the pipeline refused', async () => {
+    held(['sam']);
+    const error = 'Another library has it now, so nothing was deleted.';
+    fake.on(`POST /api/title/tv/${SHOW}/delete`, [409, { error }]);
+    const res = await post(people.jo, DELETE, { whole: true, owner: 'sam' });
+    assert.equal(res.status, 409);
+    assert.equal(res.body.message, error);
+    assert.deepEqual(deleted(), [{ owner: 'sam', whole: true }]);
   });
 
   it("refuses when it can't be sure who has it", async () => {

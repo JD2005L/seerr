@@ -532,9 +532,8 @@ export async function toggleLibrary(
   tvdbId: number | null,
   desiredState?: 'present' | 'absent'
 ) {
-  const toggle = () =>
-    toggleFanout(user, requested, type, tmdbId, tvdbId, desiredState);
-  if (managesRequests(user)) return toggle();
+  if (managesRequests(user))
+    return toggleFanout(user, requested, type, tmdbId, tvdbId, desiredState);
   const owner = targetOwner(user, requested);
   const known = (await libraryLedger(type, tmdbId, tvdbId)).tmdbId;
   return titleLock.dispatch(
@@ -555,7 +554,8 @@ export async function toggleLibrary(
         if (onHold) throw new PipelineError(409, onHold);
         refuseLastCopy(user, lines, owner);
       }
-      return toggle();
+      // The direction just checked, so it can't come out the other way there.
+      return toggleFanout(user, requested, type, tmdbId, tvdbId, wants);
     }
   );
 }
@@ -611,7 +611,9 @@ export async function deleteTitle(
       tmdbId,
       owner,
     });
-    const job = toJob(await pipelineClient.deleteTitle(type, tmdbId, owner));
+    const job = toJob(
+      await pipelineClient.deleteTitle(type, tmdbId, owner, whole)
+    );
     indexCache = null;
     if (!job) throw new PipelineError(503, "Couldn't delete it. Try again.");
     if (job.owner && job.owner !== owner)

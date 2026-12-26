@@ -164,19 +164,32 @@ export function aiNoteText(note: string): string {
   return said.charAt(0).toUpperCase() + said.slice(1);
 }
 
-export function aiLabel(state: string): string {
+/** [outdated]: it said so, but the problem is still there or came back. */
+export function aiLabel(state: string, outdated = false): string {
   switch (state) {
     case 'investigating':
       return 'AI is looking into it';
     case 'resolving':
       return 'AI is fixing it';
     case 'resolved':
-      return 'AI fixed it';
+      return outdated ? 'AI said it was fixed' : 'AI fixed it';
     case 'needs_james':
       return 'AI needs James';
     default:
       return 'AI';
   }
+}
+
+/** What a card passes on from the AI, or null. */
+export function aiLine(s: PipelineStatus): string | null {
+  if (s.ai?.phase === 'failed' && s.ai.reason)
+    return `AI: ${aiNoteText(s.ai.reason)}`;
+  if (!s.hermes?.note) return null;
+  const label =
+    s.hermesOutdated && s.hermes.state === 'resolved'
+      ? aiLabel(s.hermes.state, true)
+      : 'AI';
+  return `${label}: ${aiNoteText(s.hermes.note)}`;
 }
 
 /** The AI row at [now]; the clocks count from when it was told, picked it up or started. */
@@ -227,22 +240,29 @@ export function aiStatusText(ai: PipelineAiRun, now: number): string {
 
 export type Tone = 'plain' | 'blue' | 'amber' | 'green' | 'red';
 
-export const aiTone = (phase: PipelineAiRun['phase']): Tone =>
+export const aiTone = (
+  phase: PipelineAiRun['phase'],
+  outdated = false
+): Tone =>
   phase === 'working'
     ? 'blue'
     : phase === 'failed'
       ? 'red'
       : phase === 'done'
-        ? 'green'
+        ? outdated
+          ? 'plain'
+          : 'green'
         : 'amber';
 
-export const noteTone = (state: string): Tone =>
+export const noteTone = (state: string, outdated = false): Tone =>
   state === 'investigating'
     ? 'blue'
     : state === 'resolving'
       ? 'amber'
       : state === 'resolved'
-        ? 'green'
+        ? outdated
+          ? 'plain'
+          : 'green'
         : state === 'needs_james'
           ? 'red'
           : 'plain';
@@ -262,9 +282,12 @@ export function troubleBadge(
   }
   if (s.hermes?.state === 'needs_james')
     return { text: 'Needs James', tone: 'red' };
-  if (s.hermes?.state === 'resolved')
-    return { text: 'Fixed by AI', tone: 'green' };
-  if (s.hermes) return { text: 'AI on it', tone: 'blue' };
+  // A fix that didn't hold is neither: the request is stuck again.
+  if (!s.hermesOutdated) {
+    if (s.hermes?.state === 'resolved')
+      return { text: 'Fixed by AI', tone: 'green' };
+    if (s.hermes) return { text: 'AI on it', tone: 'blue' };
+  }
   return s.problem ? { text: 'Stuck', tone: 'amber' } : null;
 }
 

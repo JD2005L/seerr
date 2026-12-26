@@ -120,14 +120,17 @@ export function requestActions(
     !declined && row.stage === 'library' && (!!row.ratingKey || !!row.done);
   const waiting = !declined && (problem || !inLibrary);
   const ai = row.hermes?.state;
+  const outdated = row.hermesOutdated === true;
   // Not while the AI is looking into it, fixing it, or says it needs James;
-  // a run that broke off can be asked again whatever it said before.
-  const askable = !ai || ai === 'resolved' || row.ai?.phase === 'failed';
+  // a run that broke off, or a fix that didn't hold, can be asked again
+  // whatever it said before.
+  const askable =
+    !ai || ai === 'resolved' || outdated || row.ai?.phase === 'failed';
   return {
     recheck: can.has('recheck') && waiting,
     askAi:
       can.has('alert') && problem && !declined && askable
-        ? !ai && !row.hermesTold && !row.ai?.phase
+        ? !ai && !outdated && !row.hermesTold && !row.ai?.phase
           ? 'first'
           : 'again'
         : null,

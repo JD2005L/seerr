@@ -590,7 +590,6 @@
   "components.PersonDetails.birthdate": "Born {birthdate}",
   "components.PersonDetails.crewmember": "Crew",
   "components.PersonDetails.lifespan": "{birthdate} – {deathdate}",
-  "components.PipelineStatus.ai": "AI: {note}",
   "components.PipelineStatus.expected": "Expected {date}",
   "components.PipelineStatus.percent": "{percent}%",
   "components.PipelineStatus.percentAt": "{percent}% at {speed}",

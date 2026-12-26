@@ -27,7 +27,10 @@ import {
   SparklesIcon,
   TrashIcon,
 } from '@heroicons/react/24/solid';
-import type { TitleLibrary } from '@server/interfaces/api/pipelineInterfaces';
+import type {
+  TitleLibraries,
+  TitleLibrary,
+} from '@server/interfaces/api/pipelineInterfaces';
 import axios from 'axios';
 import { useEffect, useRef, useState } from 'react';
 import { useIntl } from 'react-intl';
@@ -90,6 +93,8 @@ const Libraries = ({
   const [confirm, setConfirm] = useState<{
     owner: string;
     how: 'remove' | 'delete';
+    /** It said that this is the last copy and that the files go for good. */
+    whole: boolean;
   } | null>(null);
   // What was asked here, per library, to say when it is done; and what was refused.
   const [asking, setAsking] = useState<string[]>([]);
@@ -187,22 +192,28 @@ const Libraries = ({
     });
   };
 
-  const remove = (l: TitleLibrary) =>
+  const remove = (l: TitleLibrary, whole: boolean) =>
     run('delete', async () => {
       try {
         await axios.post(`${url}/delete`, {
-          whole: l.lastCopy,
+          whole,
           ...(l.mine ? {} : { owner: l.owner }),
         });
-        watching.current.set(l.owner, 'delete');
-        setConfirm(null);
       } catch (e) {
-        // Who else has it changed: show that before asking again.
+        // Who else has it may have changed: read that from Plex again, so the
+        // next time it is asked says what is true now. Why comes up meanwhile.
         setConfirm(null);
+        mutate(
+          axios
+            .get<TitleLibraries>(`${url}/libraries`, { params: { fresh: 1 } })
+            .then((res) => res.data),
+          { revalidate: false }
+        ).catch(() => undefined);
         throw e;
-      } finally {
-        await mutate();
       }
+      watching.current.set(l.owner, 'delete');
+      setConfirm(null);
+      await mutate();
     });
 
   const askAi = (l: TitleLibrary) =>
@@ -332,10 +343,12 @@ const Libraries = ({
                   const state = refused[l.owner]
                     ? { text: refused[l.owner], tone: 'red' as const }
                     : libraryState(l);
-                  // Gone again when it can't be done any more, such as when
-                  // the other copy went and this became the last one.
+                  // Gone again when it can't be done any more, or when what it
+                  // said stopped being true: the other copy went and this
+                  // became the last one, or the other way round.
                   const armed =
                     confirm?.owner === l.owner &&
+                    confirm.whole === l.lastCopy &&
                     (confirm.how === 'remove' ? l.canRemove : l.canDelete)
                       ? confirm
                       : null;
@@ -358,6 +371,7 @@ const Libraries = ({
                               ) : tickable ? (
                                 <input
                                   type="checkbox"
+                                  className="border-gray-400 bg-gray-900 checked:border-indigo-400 hover:border-gray-300 checked:hover:border-indigo-300 focus:ring-indigo-400 focus:ring-offset-gray-800 disabled:opacity-50"
                                   checked={picked.includes(l.owner)}
                                   disabled={!!running}
                                   onChange={() =>
@@ -395,7 +409,11 @@ const Libraries = ({
                                 buttonSize="sm"
                                 disabled={!!running}
                                 onClick={() =>
-                                  setConfirm({ owner: l.owner, how: 'remove' })
+                                  setConfirm({
+                                    owner: l.owner,
+                                    how: 'remove',
+                                    whole: l.lastCopy,
+                                  })
                                 }
                               >
                                 {intl.formatMessage(messages.takeout)}
@@ -413,7 +431,11 @@ const Libraries = ({
                                 )}
                                 disabled={!!running}
                                 onClick={() =>
-                                  setConfirm({ owner: l.owner, how: 'delete' })
+                                  setConfirm({
+                                    owner: l.owner,
+                                    how: 'delete',
+                                    whole: l.lastCopy,
+                                  })
                                 }
                               >
                                 <TrashIcon />
@@ -443,7 +465,7 @@ const Libraries = ({
                         <div className="space-y-3 bg-gray-900/50 px-3 py-3 text-sm">
                           <p
                             className={
-                              armed.how === 'delete' && l.lastCopy
+                              armed.how === 'delete' && armed.whole
                                 ? 'text-red-300'
                                 : 'text-gray-200'
                             }
@@ -457,7 +479,7 @@ const Libraries = ({
                               disabled={!!running}
                               onClick={() =>
                                 armed.how === 'delete'
-                                  ? remove(l)
+                                  ? remove(l, armed.whole)
                                   : change('remove', [l.owner])
                               }
                             >
