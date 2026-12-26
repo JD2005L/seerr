@@ -35,7 +35,10 @@ import {
   resolveOwner,
 } from '@server/lib/fanout';
 import { libraryAccess, requestOwnerPatterns } from '@server/lib/libraryAccess';
-import { keepOwnDestination } from '@server/lib/ownDestination'; // Levac fork
+import {
+  keepOwnDestination,
+  keepStoredDestination,
+} from '@server/lib/ownDestination'; // Levac fork
 import { Permission } from '@server/lib/permissions';
 import { PipelineError } from '@server/lib/pipelineClient'; // Levac fork
 import { stuckRequestIds } from '@server/lib/pipelineStatus'; // Levac fork
@@ -697,14 +700,9 @@ requestRoutes.put<{ requestId: string }>(
           });
         }
 
-        // Levac fork: into their own library, whatever root folder was sent.
+        // Levac fork: it stays where it was going, whatever folder was sent.
         if (req.user)
-          req.body = await keepOwnDestination(
-            req.body,
-            req.user,
-            request.type,
-            request.is4k
-          );
+          req.body = await keepStoredDestination(req.body, req.user, request);
 
         const previousOwnerId = request.requestedBy.id;
         let requestUser = request.requestedBy;

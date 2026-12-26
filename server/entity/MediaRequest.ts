@@ -9,6 +9,7 @@ import type { MediaRequestBody } from '@server/interfaces/api/requestInterfaces'
 import { rememberNoSearch } from '@server/lib/noSearch';
 import notificationManager, { Notification } from '@server/lib/notifications';
 import overrideRules from '@server/lib/overrideRules';
+import { ownLibraryFolder } from '@server/lib/ownDestination'; // Levac fork
 import { Permission } from '@server/lib/permissions';
 import { pipelineSources } from '@server/lib/pipelineStatus';
 import { getSettings } from '@server/lib/settings';
@@ -329,6 +330,20 @@ export class MediaRequest {
         label: 'Override Rules',
         overrides: overrideRulesResult,
       });
+    }
+
+    // Levac fork: no rule matched (anime skips them), so into their own library.
+    const own = rootFolder
+      ? null
+      : await ownLibraryFolder(
+          requestUser,
+          requestBody.mediaType,
+          requestBody.is4k || false,
+          requestedServiceId
+        );
+    if (own) {
+      rootFolder = own.rootFolder;
+      tags = own.tags;
     }
 
     if (requestBody.mediaType === MediaType.MOVIE) {

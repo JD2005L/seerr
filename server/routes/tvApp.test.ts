@@ -6,6 +6,7 @@ import { afterEach, before, beforeEach, describe, it, mock } from 'node:test';
 
 import PlexTvAPI from '@server/api/plextv';
 import TheMovieDb from '@server/api/themoviedb';
+import { ANIME_KEYWORD_ID } from '@server/api/themoviedb/constants';
 import type {
   TmdbMovieDetails,
   TmdbTvDetails,
@@ -21,7 +22,11 @@ import { MediaRequest } from '@server/entity/MediaRequest';
 import OverrideRule from '@server/entity/OverrideRule';
 import { User } from '@server/entity/User';
 import { Permission } from '@server/lib/permissions';
-import { getSettings, type RadarrSettings } from '@server/lib/settings';
+import {
+  getSettings,
+  type RadarrSettings,
+  type SonarrSettings,
+} from '@server/lib/settings';
 import routes from '@server/routes';
 import { setupTestDb } from '@server/test/db';
 import {
@@ -48,12 +53,15 @@ const ADMIN_TOKEN = 'stored-admin-token';
 const MOVIE = 603;
 const SHOW = 1399;
 
+/** What TMDB says about some titles only. */
+const extra = new Map<number, object>();
 const details = (id: number) => ({
   id,
   genres: [],
   original_language: 'en',
   keywords: { keywords: [], results: [] },
   external_ids: { tvdb_id: 5000 + id },
+  ...extra.get(id),
   seasons: [1, 2].map((season_number) => ({ season_number })),
 });
 for (const [name, value] of [
@@ -168,10 +176,11 @@ let robin: User;
 let lee: User;
 
 const mainSettings = { ...getSettings().main };
-const radarr = getSettings().radarr;
+const { radarr, sonarr } = getSettings();
 
 beforeEach(async () => {
   said = '';
+  extra.clear();
   Object.assign(getSettings().main, {
     apiKey: API_KEY,
     mediaServerType: MediaServerType.PLEX,
@@ -226,6 +235,7 @@ beforeEach(async () => {
 afterEach(() => {
   Object.assign(getSettings().main, mainSettings);
   getSettings().radarr = radarr;
+  getSettings().sonarr = sonarr;
   for (const secret of [
     READ_KEY,
     CONTROL_KEY,
@@ -387,29 +397,142 @@ describe('requesting from a TV', () => {
       }
   });
 
-  it("never names somebody else's library for a person without one", async () => {
-    await getRepository(User).update(lee.id, {
-      permissions: lee.permissions | Permission.REQUEST_ADVANCED,
+  // Folders that are, or lead to, somebody else's library, however written, and
+  // that library's tag without a folder.
+  const ELSEWHERE = [
+    '/library/admin/Movies',
+    '/library//admin/Movies',
+    '/library/./admin/Movies',
+    '/library/lee/../admin/Movies',
+    '/library/sam/../admin/Movies',
+    '//library/admin/Movies',
+    '/mnt/other',
+    undefined,
+  ].map((rootFolder) => ({ rootFolder, tags: [99] }));
+
+  for (const [name, folder, tags] of [
+    ['a person without a library', null, null],
+    ['a person with their own', '/library/sam/Movies', [11]],
+  ] as const)
+    it(`takes no folder or tag from ${name}, on asking or editing`, async () => {
+      const user = folder ? sam : lee;
+      await getRepository(User).update(user.id, {
+        permissions: user.permissions | Permission.REQUEST_ADVANCED,
+      });
+      const agent = request.agent(app);
+      await signIn(agent, `${user.username}-tv`);
+      const check = async (id: number, what: string) => {
+        const now = await saved(id);
+        assert.equal(now.rootFolder, folder, what);
+        assert.deepEqual(now.tags?.map(Number) ?? null, tags, what);
+      };
+      let mediaId = MOVIE;
+      for (const sent of ELSEWHERE) {
+        const what = String(sent.rootFolder);
+        const made = await agent
+          .post('/api/v1/request')
+          .send({ ...wants, ...sent, mediaId: mediaId++ });
+        assert.equal(made.status, 201, made.text);
+        await check(made.body.id, `POST ${what}`);
+        const edited = await agent
+          .put(`/api/v1/request/${made.body.id}`)
+          .send({ ...wants, ...sent, profileId: 8 });
+        assert.equal(edited.status, 200, edited.text);
+        await check(made.body.id, `PUT ${what}`);
+        // The quality is theirs to pick.
+        assert.equal((await saved(made.body.id)).profileId, 8);
+      }
     });
-    const res = await (
-      await tv('lee-tv')
-    ).post('/request', { ...wants, rootFolder: '/library/sam/Movies' });
-    assert.equal(res.status, 201, res.text);
-    const made = await saved(res.body.id);
-    assert.equal(made.rootFolder, null);
-    assert.equal(made.tags, null);
+
+  it('takes no folder or tag for 4K either, which has no rules', async () => {
+    getSettings().radarr.push({
+      id: 2,
+      isDefault: true,
+      is4k: true,
+      activeDirectory: '/library/admin/Movies 4K',
+    } as RadarrSettings);
+    await getRepository(User).update(sam.id, {
+      permissions:
+        sam.permissions | Permission.REQUEST_ADVANCED | Permission.REQUEST_4K,
+    });
+    const sams = await tv('sam-tv');
+    let mediaId = MOVIE;
+    for (const sent of ELSEWHERE) {
+      const res = await sams.post('/request', {
+        ...wants,
+        ...sent,
+        serverId: 2,
+        is4k: true,
+        mediaId: mediaId++,
+      });
+      assert.equal(res.status, 201, res.text);
+      const made = await saved(res.body.id);
+      assert.equal(made.rootFolder, null);
+      assert.equal(made.tags, null);
+    }
   });
 
-  it("can't be moved to another library by editing it", async () => {
-    await getRepository(User).update(sam.id, {
-      permissions: sam.permissions | Permission.REQUEST_ADVANCED,
+  it("lets a person's more specific rule go first, advanced or not", async () => {
+    await getRepository(OverrideRule).save(
+      new OverrideRule({
+        users: String(sam.id),
+        radarrServiceId: 1,
+        genre: '16',
+        profileId: 9,
+        rootFolder: '/library/sam/Cartoons',
+      })
+    );
+    let mediaId = MOVIE;
+    for (const advanced of [0, Permission.REQUEST_ADVANCED]) {
+      await getRepository(User).update(sam.id, {
+        permissions: sam.permissions | advanced,
+      });
+      extra.set(++mediaId, { genres: [{ id: 16, name: 'Animation' }] });
+      const res = await (
+        await tv('sam-tv')
+      ).post('/request', { mediaType: 'movie', mediaId });
+      assert.equal(res.status, 201, res.text);
+      const made = await saved(res.body.id);
+      assert.equal(made.rootFolder, '/library/sam/Cartoons');
+      assert.equal(made.profileId, 9);
+    }
+  });
+
+  it('sends anime to their own library too, though Seerr skips the rules', async () => {
+    getSettings().sonarr = [
+      {
+        id: 5,
+        isDefault: true,
+        is4k: false,
+        activeDirectory: '/library/admin/TV Shows',
+        activeAnimeDirectory: '/library/admin/TV Shows',
+      } as SonarrSettings,
+    ];
+    await getRepository(OverrideRule).save(
+      new OverrideRule({
+        users: String(sam.id),
+        sonarrServiceId: 5,
+        profileId: 6,
+        rootFolder: '/library/sam/TV Shows',
+        tags: '21',
+      })
+    );
+    extra.set(SHOW, {
+      keywords: { results: [{ id: ANIME_KEYWORD_ID, name: 'anime' }] },
     });
-    const agent = request.agent(app);
-    await signIn(agent, 'sam-tv');
-    const { body } = await agent.post('/api/v1/request').send(wants);
-    const res = await agent.put(`/api/v1/request/${body.id}`).send(wants);
-    assert.equal(res.status, 200, res.text);
-    assert.equal((await saved(body.id)).rootFolder, '/library/sam/Movies');
+    const anime = { mediaType: 'tv', mediaId: SHOW };
+    const res = await (
+      await tv('sam-tv')
+    ).post('/request', { ...anime, seasons: [1] });
+    assert.equal(res.status, 201, res.text);
+    const made = await saved(res.body.id);
+    assert.equal(made.rootFolder, '/library/sam/TV Shows');
+    assert.deepEqual(made.tags?.map(Number), [21]);
+    // An admin's stays with the server's anime settings.
+    const admins = await (
+      await tv('admin-tv')
+    ).post('/request', { ...anime, seasons: [2] });
+    assert.equal((await saved(admins.body.id)).rootFolder, null);
   });
 
   it('lets an admin choose the folder', async () => {

@@ -68,9 +68,9 @@ once.
 | Approve, decline | `POST /request/{id}/approve`, `/decline` | manager |
 | Waiting for approval | `GET /request?filter=pending` | their own; with Manage Requests, everybody's |
 
-- **Leave out `rootFolder`, `tags`, `serverId` and `userId`.** Whatever folder a
-  non-manager sends, the request goes to their own library, and `userId` is
-  a 403 for them, even their own. A manager may still send them.
+- **Leave out `rootFolder`, `tags`, `serverId` and `userId`.** For a non-manager
+  the first three are thrown away and their own override rules decide, and
+  `userId` is a 403, even their own. A manager may still send them.
 - Somebody with no library of their own can still ask: it goes to the Radarr or
   Sonarr server's default folder, as on the web. Hide the button if that isn't
   wanted; `GET /pipeline/title/.../libraries` lists none that is `mine`.
@@ -104,11 +104,32 @@ was away.
 | Episodes, read | `GET /pipeline/title/tv/{tmdbId}/episodes` | permission to request shows |
 | Episodes, ask | `POST` the same `{"seasons"?: [1], "episodes"?: [[2, 5]]}` | the same, with quota and approval as for a request |
 | IMDb score, movies | `GET /movie/{tmdbId}/ratingscombined`: `imdb.criticsScore` | signed in |
-| IMDb score, shows | none yet: `GET /tv/{tmdbId}/ratings` has Rotten Tomatoes only | |
+| IMDb score, shows | missing, see below. `GET /tv/{tmdbId}/ratings` has Rotten Tomatoes | signed in |
 
 Leave out `owner`, `owners` and `userId` unless the person is a manager: without
 them it is always the caller's own, and somebody else's is a 403. A `ratingKey`
 is never read. Unknown query parameters are a 400.
+
+### Missing: IMDb scores for shows
+
+The pipeline serves these to the TV app today. This server can't pass them on
+yet, because the pipeline's call for them is written down nowhere in this
+repository: `pipelineClient.ts` has no such call, and `imdb` is not among the
+actions of `GET /api/capabilities` it knows. Seerr's own IMDb source
+(`server/api/rating/imdbRadarrProxy.ts`) looks up movies only. A guessed path
+would look finished and answer nothing.
+
+To finish it, somebody who can read the pipeline or the TV app has to say:
+
+1. the method and path, and whether it takes one title or several;
+2. which ids it takes (TMDB or IMDb) and how movies and shows are told apart;
+3. the answer's shape, and what it says for a title without a score;
+4. whether the read key is enough, and the capability's name if it has one.
+
+Then it is one function in `pipelineClient.ts` and one signed-in route with
+checked ids and a trimmed answer. Until that is live, a TV app without the
+pipeline key shows no IMDb score for shows, admins included: don't take the key
+out of the TV app before then unless that is acceptable.
 
 ### Where the answers differ from the pipeline's own
 

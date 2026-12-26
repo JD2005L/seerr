@@ -136,9 +136,12 @@ build), and the `watchtower` container (it only watched Seerr).
   - The app's releases: `GET /levactv/release` and `/levactv/release/apk`, from
     `levac-tv/release.json` and the APK beside it in the config directory. Code:
     `server/lib/levacTvRelease.ts`, `server/routes/levactv.ts`.
-  - A request by anyone but a request manager goes to the library their override
-    rule names, even with the advanced request permission, which lets people
-    send a root folder. Code: `server/lib/ownDestination.ts`.
+  - A request by anyone but a request manager goes to their own library. The
+    root folder, server and tags they send are thrown away, on asking and on
+    editing (the advanced request permission lets people send them), and their
+    override rules decide. Anime, for which Seerr skips ordinary rules, goes to
+    their own library too. Code: `server/lib/ownDestination.ts`, used in
+    `routes/request.ts` and `MediaRequest.createRequest()`.
   - Signing in with Plex (`server/routes/auth.ts`): user 1's stored token stays
     while it works, so a TV signed out of Plex later can't stop library sync;
     and a Plex Home managed user, who has no email, only ever matches a user by
