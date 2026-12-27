@@ -145,6 +145,11 @@ class Media {
   })
   public requests: MediaRequest[];
 
+  // Levac: not columns. On the details routes, for whoever asks: what others
+  // asked for that they can ask for too (joinableFor in joinedRequest.ts).
+  public joinable?: boolean;
+  public joinableSeasons?: number[];
+
   @OneToMany(() => Watchlist, (watchlist) => watchlist.media)
   public watchlists: null | Watchlist[];
 

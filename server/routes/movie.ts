@@ -6,6 +6,7 @@ import { MediaType } from '@server/constants/media';
 import { getRepository } from '@server/datasource';
 import Media from '@server/entity/Media';
 import { Watchlist } from '@server/entity/Watchlist';
+import { joinableFor } from '@server/lib/joinedRequest'; // Levac fork
 import logger from '@server/logger';
 import { mapMovieDetails } from '@server/models/Movie';
 import { mapMovieResult } from '@server/models/Search';
@@ -36,7 +37,12 @@ movieRoutes.get('/:id', async (req, res, next) => {
 
     const data = mapMovieDetails(
       tmdbMovie,
-      media?.filter(req.user),
+      media &&
+        ({
+          ...media.filter(req.user),
+          // Levac fork
+          ...(req.user && (await joinableFor(media, req.user))),
+        } as Media),
       onUserWatchlist
     );
 

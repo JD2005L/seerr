@@ -17,6 +17,7 @@ import Media from '@server/entity/Media';
 import { MediaRequest } from '@server/entity/MediaRequest';
 import Season from '@server/entity/Season';
 import SeasonRequest from '@server/entity/SeasonRequest';
+import { shareDownload } from '@server/lib/joinedRequest';
 import { skipsSearch } from '@server/lib/noSearch';
 import notificationManager, { Notification } from '@server/lib/notifications';
 import { pipelineSources } from '@server/lib/pipelineStatus';
@@ -31,7 +32,7 @@ import type {
   RemoveEvent,
   UpdateEvent,
 } from 'typeorm';
-import { EventSubscriber, Not } from 'typeorm';
+import { EventSubscriber, In, Not } from 'typeorm';
 
 const sanitizeDisplayName = (displayName: string): string => {
   return displayName
@@ -358,6 +359,16 @@ export class MediaRequestSubscriber implements EntitySubscriberInterface<MediaRe
           return;
         }
 
+        // Levac: one download, however many people asked (joinedRequest.ts).
+        if ((await shareDownload(entity, media, manager)).joined) {
+          logger.info('Already being fetched for another request, joined it', {
+            label: 'Media Request',
+            requestId: entity.id,
+            mediaId: entity.media.id,
+          });
+          return;
+        }
+
         const tmdb = new TheMovieDb();
         const radarr = new RadarrAPI({
           apiKey: radarrSettings.apiKey,
@@ -631,6 +642,29 @@ export class MediaRequestSubscriber implements EntitySubscriberInterface<MediaRe
           return;
         }
 
+        // Levac: one download, however many people asked (joinedRequest.ts).
+        const share = await shareDownload(entity, media, manager);
+        if (share.here.length) {
+          // A scan completes a season when its status changes, and these won't.
+          for (const season of entity.seasons)
+            if (share.here.includes(season.seasonNumber))
+              season.status = MediaRequestStatus.COMPLETED;
+          if (share.here.length === entity.seasons.length) {
+            entity.status = MediaRequestStatus.COMPLETED;
+            await manager.getRepository(MediaRequest).save(entity);
+            return;
+          }
+          await manager.getRepository(SeasonRequest).save(entity.seasons);
+        }
+        if (share.joined) {
+          logger.info('Already being fetched for another request, joined it', {
+            label: 'Media Request',
+            requestId: entity.id,
+            mediaId: entity.media.id,
+          });
+          return;
+        }
+
         const tmdb = new TheMovieDb();
         const sonarr = new SonarrAPI({
           apiKey: sonarrSettings.apiKey,
@@ -802,15 +836,15 @@ export class MediaRequestSubscriber implements EntitySubscriberInterface<MediaRe
           // Without a search, Sonarr's RSS check could still grab a whole season in the moment
           // before the Media Pipeline marks the episodes asked for: the seasons go in unwatched
           // and the pipeline watches just those episodes.
-          seasons: skipSearch
-            ? []
-            : entity.seasons.map((season) => season.seasonNumber),
+          seasons: skipSearch ? [] : share.seasons,
           seasonFolder: sonarrSettings.enableSeasonFolders,
           seriesType,
           tags,
           monitored: true,
           monitorNewItems: skipSearch ? 'none' : sonarrSettings.monitorNewItems,
           searchNow: !sonarrSettings.preventSearch && !skipSearch,
+          // Searching the whole show would look for what others asked for again.
+          searchSeasonsOnly: share.shared,
         };
 
         // Run entity asynchronously so we don't wait for it on the UI side
@@ -952,7 +986,19 @@ export class MediaRequestSubscriber implements EntitySubscriberInterface<MediaRe
     if (
       media.mediaType === MediaType.MOVIE &&
       entity.status === MediaRequestStatus.DECLINED &&
-      media[statusKey] !== MediaStatus.DELETED
+      media[statusKey] !== MediaStatus.DELETED &&
+      // Levac: somebody else may still be waiting for it, or have it.
+      media[statusKey] !== MediaStatus.AVAILABLE &&
+      !(await requestRepository.existsBy({
+        media: { id: media.id },
+        is4k: entity.is4k,
+        status: In([
+          MediaRequestStatus.PENDING,
+          MediaRequestStatus.APPROVED,
+          MediaRequestStatus.FAILED,
+        ]),
+        id: Not(entity.id),
+      }))
     ) {
       media[statusKey] = MediaStatus.UNKNOWN;
       await mediaRepository.save(media);
@@ -1040,6 +1086,8 @@ export class MediaRequestSubscriber implements EntitySubscriberInterface<MediaRe
       entity.status === MediaRequestStatus.APPROVED
     ) {
       for (const season of entity.seasons) {
+        // Levac: here already (sendToSonarr); nothing would complete it again.
+        if (season.status === MediaRequestStatus.COMPLETED) continue;
         season.status = MediaRequestStatus.APPROVED;
         await seasonRequestRepository.save(season);
       }

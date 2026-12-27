@@ -25,6 +25,7 @@ import type {
   PipelineResult,
   PipelineTitle,
 } from '@server/interfaces/api/pipelineInterfaces';
+import { markJoined } from '@server/lib/joinedRequest';
 import { libraryAccess, ownerFromPath } from '@server/lib/libraryAccess';
 import { Permission } from '@server/lib/permissions';
 import {
@@ -108,6 +109,8 @@ export function autoApproved(
 const mayChoose = (user: User, request: MediaRequest) =>
   ownsOrManages(user, request) &&
   autoApproved(user, request.type, request.is4k) &&
+  // One download, picked by whoever's request is having it fetched.
+  !request.joined &&
   // Picking a copy for a request nobody approved would skip the approval.
   FOLLOWED.includes(request.status);
 
@@ -151,7 +154,8 @@ export function requestActions(
       !declined &&
       !inLibrary &&
       !row.done &&
-      CANCELLABLE.includes(row.stage ?? 'requested') &&
+      // Leaving somebody else's download stops nothing, so that's always possible.
+      (request.joined || CANCELLABLE.includes(row.stage ?? 'requested')) &&
       ownsOrManages(user, request),
   };
 }
@@ -187,6 +191,7 @@ export async function visibleRequest(
     )
   )
     throw new PipelineError(404, 'Request not found.');
+  await markJoined([request]);
   return request;
 }
 
@@ -336,6 +341,7 @@ export async function titlePipeline(
       // The list goes back 90 days. Older ones are only worth a look unfinished.
       (byId.has(r.id) || r.status !== MediaRequestStatus.COMPLETED)
   );
+  await markJoined(visible);
   const rows = await Promise.all(
     visible.slice(0, MAX_TRACKED).map(async (request) => ({
       request,
@@ -373,6 +379,7 @@ export async function requestList(user: User): Promise<PipelineRequestList> {
     },
     order: { id: 'DESC' },
   });
+  await markJoined(found);
   return {
     available: true,
     stale: got.stale,

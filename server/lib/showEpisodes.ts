@@ -36,7 +36,7 @@ import {
   currentOwner,
 } from '@server/lib/fanout';
 import { ownerFromPath } from '@server/lib/libraryAccess';
-import { noSearchAmong } from '@server/lib/noSearch';
+import { noSearchAmong, rememberEpisodes } from '@server/lib/noSearch';
 import {
   PipelineError,
   pipelineClient,
@@ -313,7 +313,7 @@ export async function askForEpisodes(
     if (left.length) {
       const why =
         made.failed?.message ??
-        `Someone else has asked for ${seasonList(left)} already, or has ${left.length === 1 ? 'it' : 'them'} on Plex.`;
+        `${capital(seasonList(left))} ${left.length === 1 ? 'is' : 'are'} already asked for or on Plex.`;
       seasons = seasons.filter((s) => !left.includes(s));
       episodes = episodes.filter(([s]) => !left.includes(s));
       if (!seasons.length && !episodes.length)
@@ -387,11 +387,26 @@ export async function askForEpisodes(
     } finally {
       expirePipelineRows();
     }
+    await noteEpisodes(now, seasons, episodes);
     return {
       ...toShow(raw, owner, wholeOnlyFor(user, now)),
       note,
     };
   });
+}
+
+/** Which episodes each request made for single ones is for (rememberEpisodes). */
+async function noteEpisodes(
+  requests: MediaRequest[],
+  seasons: number[],
+  episodes: [number, number][]
+) {
+  const single = await noSearchAmong(requests.map((r) => r.id));
+  const all = [...seasons.map((s): [number, number] => [s, 0]), ...episodes];
+  for (const r of requests.filter((x) => single.includes(x.id))) {
+    const theirs = all.filter(([s]) => seasonsOf(r).includes(s));
+    if (theirs.length) await rememberEpisodes(r.id, theirs);
+  }
 }
 
 /** Seasons the pipeline says nobody has requested yet. */

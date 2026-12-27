@@ -5,7 +5,7 @@ import {
   MediaStatus,
   MediaType,
 } from '@server/constants/media';
-import { getRepository } from '@server/datasource';
+import dataSource, { getRepository } from '@server/datasource';
 import Media from '@server/entity/Media';
 import {
   BlocklistedMediaError,
@@ -34,6 +34,7 @@ import {
   requestFanoutHelp,
   resolveOwner,
 } from '@server/lib/fanout';
+import { forgetJoined, passOn, takenSeasons } from '@server/lib/joinedRequest'; // Levac fork
 import { libraryAccess, requestOwnerPatterns } from '@server/lib/libraryAccess';
 import {
   keepOwnDestination,
@@ -46,6 +47,7 @@ import { getSettings } from '@server/lib/settings';
 import { maySeeTitle, toggleLibrary } from '@server/lib/titleLibraries'; // Levac fork
 import logger from '@server/logger';
 import { isAuthenticated } from '@server/middleware/auth';
+import { MediaRequestSubscriber } from '@server/subscriber/MediaRequestSubscriber'; // Levac fork
 import requestLock, {
   mediaKey,
   mediaLock,
@@ -56,6 +58,21 @@ import { Router } from 'express';
 import { Brackets } from 'typeorm';
 
 const requestRoutes = Router();
+
+/** Levac fork: whoever joined a request that is gone now still gets the title. */
+async function handOver(media: Media, is4k: boolean) {
+  const subscriber = new MediaRequestSubscriber();
+  await passOn(media, is4k, async (next) => {
+    await subscriber.sendToRadarr(next, dataSource.manager);
+    await subscriber.sendToSonarr(next, dataSource.manager);
+  }).catch((e) =>
+    logger.error('Could not pass a download on to the next request', {
+      label: 'Media Request',
+      mediaId: media.id,
+      errorMessage: e.message,
+    })
+  );
+}
 
 const fanoutFailure = (
   error: unknown,
@@ -789,39 +806,22 @@ requestRoutes.put<{ requestId: string }>(
                   relations: { requests: true },
                 });
 
-                // Get all requested seasons that are not part of this request we are editing
-                const existingSeasons = media.requests
-                  .filter(
-                    (r) =>
-                      r.is4k === request.is4k &&
-                      r.id !== request.id &&
-                      r.status !== MediaRequestStatus.DECLINED &&
-                      r.status !== MediaRequestStatus.COMPLETED
-                  )
-                  .reduce((seasons, r) => {
-                    const combinedSeasons = r.seasons.map(
-                      (season) => season.seasonNumber
-                    );
-
-                    return [...seasons, ...combinedSeasons];
-                  }, [] as number[]);
-
                 const currentSeasons = request.seasons.map(
                   (s) => s.seasonNumber
                 );
 
-                // Seasons the media already covers cannot be requested again, while
-                // the ones this request holds stay on it
-                const coveredSeasons = (media.seasons ?? [])
-                  .filter(
-                    (season) =>
-                      season[request.is4k ? 'status4k' : 'status'] !==
-                        MediaStatus.UNKNOWN &&
-                      season[request.is4k ? 'status4k' : 'status'] !==
-                        MediaStatus.DELETED
-                  )
-                  .map((season) => season.seasonNumber)
-                  .filter((sn) => !currentSeasons.includes(sn));
+                // Seasons other requests hold, and seasons the media already covers,
+                // cannot be requested again, while the ones this request holds stay on it
+                const taken = await takenSeasons(
+                  media,
+                  media.requests.filter((r) => r.id !== request.id),
+                  requestUser,
+                  request
+                );
+                const existingSeasons = taken.held;
+                const coveredSeasons = taken.known.filter(
+                  (sn) => !currentSeasons.includes(sn)
+                );
 
                 const filteredSeasons = requestedSeasons.filter(
                   (rs) => !existingSeasons.includes(rs)
@@ -937,7 +937,15 @@ requestRoutes.delete('/:requestId', async (req, res, next) => {
         });
       }
 
-      await requestRepository.remove(request);
+      const { media, is4k } = request;
+      await mediaLock.dispatch(
+        mediaKey(media.mediaType, media.tmdbId),
+        async () => {
+          await requestRepository.remove(request);
+          await forgetJoined(requestId);
+          await handOver(media, is4k);
+        }
+      );
 
       return res.status(204).send();
     });
@@ -976,7 +984,10 @@ requestRoutes.post<{
         // this also triggers updating the parent media's status & sending to *arr
         request.status = MediaRequestStatus.APPROVED;
         request.modifiedBy = req.user;
-        await requestRepository.save(request);
+        await mediaLock.dispatch(
+          mediaKey(request.type, request.media.tmdbId),
+          () => requestRepository.save(request)
+        );
 
         return res.status(200).json(request);
       });
@@ -1032,7 +1043,11 @@ requestRoutes.post<{
 
         request.status = newStatus;
         request.modifiedBy = req.user;
-        await requestRepository.save(request);
+        // Two people's requests for one title approved at once are one download
+        await mediaLock.dispatch(
+          mediaKey(request.type, request.media.tmdbId),
+          () => requestRepository.save(request)
+        );
 
         return res.status(200).json(request);
       });

@@ -53,6 +53,31 @@ export async function skipsSearch(entity: {
   return rows.length > 0;
 }
 
+/**
+ * The episodes a `skipSearch` request is for, once the Media Pipeline has them.
+ * The copy worker reads these: a request for one episode of a season somebody
+ * else has fetched whole gets that episode, not the season. Episode 0 stands for
+ * the whole season.
+ */
+export async function rememberEpisodes(
+  requestId: number,
+  episodes: [season: number, episode: number][]
+): Promise<void> {
+  await datasource.query(
+    `create table if not exists media_request_episode
+    (requestId integer not null, season integer not null, episode integer not null,
+    primary key (requestId, season, episode))`
+  );
+  for (const [season, episode] of episodes)
+    await datasource.query(
+      sql(
+        `insert into media_request_episode (requestId, season, episode)
+        values (?, ?, ?) on conflict (requestId, season, episode) do nothing`
+      ),
+      [requestId, season, episode]
+    );
+}
+
 /** Which of these requests were made with `skipSearch` (server/lib/showEpisodes.ts). */
 export async function noSearchAmong(requestIds: number[]): Promise<number[]> {
   const ids = requestIds.filter((id) => Number.isSafeInteger(id) && id > 0);

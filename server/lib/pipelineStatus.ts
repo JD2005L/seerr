@@ -19,6 +19,7 @@ import type {
   PipelineStatus,
   PipelineStep,
 } from '@server/interfaces/api/pipelineInterfaces';
+import { markJoined } from '@server/lib/joinedRequest';
 import { ownerFromPath, type LibraryAccess } from '@server/lib/libraryAccess';
 import logger from '@server/logger';
 import axios from 'axios';
@@ -345,6 +346,7 @@ export async function pipelineStatusesFor(
     relations: { requestedBy: true },
     where: { id: In(rows.map((r) => r.id)) },
   });
+  await markJoined(found);
   const byId = new Map(found.map((r) => [r.id, r]));
   const statuses = rows
     .filter((row) => {
