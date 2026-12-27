@@ -162,28 +162,14 @@ is never read. Unknown query parameters are a 400.
 
 | | |
 | --- | --- |
-| `GET /levactv/release` | `{versionCode, versionName, sha256, size, publishedAt}`, or 404 when nothing is published |
-| `GET /levactv/release/apk` | the APK, or 404 |
+| `GET /levactv/release` | `{versionCode, versionName, sha256, size, publishedAt}`, 404 when nothing is published, 503 when that can't be checked |
+| `GET /levactv/release/apk` | the APK, or 404 / 503 |
 
 Both for anyone signed in. The phone installer relies on these exact answers.
 
-To publish, put two files in `levac-tv/` in Seerr's config directory, readable
-by Seerr's user:
-
-1. The APK, under a new name each time (`levac-tv-13.apk`: letters, digits, `.`,
-   `_` and `-`, ending in `.apk`; no folders, no links).
-2. Then `release.json`, written under another name and renamed into place:
-
-```json
-{
-  "versionCode": 13,
-  "versionName": "1.3.0",
-  "file": "levac-tv-13.apk",
-  "sha256": "<sha256sum of the APK>",
-  "size": 12345678,
-  "publishedAt": "2026-12-01T10:00:00Z"
-}
-```
-
-If the APK's size or sha256 isn't what `release.json` says, both routes answer
-404 and the log says why (label `Levac TV Release`).
+Nothing is published here. Seerr passes on the family build held by the Media
+Pipeline (`/api/levactv/family/release` and `/apk`), using the `url` and read
+`key` in `levac-pipeline.json`. The announcement is kept for up to a minute; the
+APK is streamed and never stored. A download the pipeline can't finish ends as a
+broken transfer. A 404 also means no `levac-pipeline.json`; the log says why a
+503 happened (label `Levac TV Release`).
