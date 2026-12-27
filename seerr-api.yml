@@ -8189,9 +8189,16 @@ paths:
           example: '1'
           schema:
             type: string
+        - in: query
+          name: unused
+          description: Only when nobody has a request for it that was not declined
+          schema:
+            type: boolean
       responses:
         '204':
           description: Succesfully removed media item
+        '409':
+          description: Somebody has asked for it (with `unused`)
   /media/{mediaId}/file:
     delete:
       summary: Delete media file

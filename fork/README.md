@@ -83,7 +83,11 @@ build), and the `watchtower` container (it only watched Seerr).
   watchdog copies the title into every asker's library when it lands. That is
   worked out under the title's lock when a request is handed over, so two at
   once are still one download. When the request that carries it is taken back,
-  the next joined one takes over; the last one out ends it. A pending request
+  the next joined one takes over; the last one out ends it. The same when the
+  hand-off to Radarr or Sonarr fails, or the account is deleted. Taking over
+  asks Radarr or Sonarr whether it still has the title and hands it off again
+  when it doesn't. The request lists a manager gets (and so the pipeline) say
+  who carries what: `joined` and `joinedSeasons`. A pending request
   carries nothing, so joining never approves somebody else's. Shows go by the
   season: the overlap is shared, the rest is requested, and Sonarr searches
   the new seasons only. A request for single episodes stays that
@@ -92,7 +96,12 @@ build), and the `watchtower` container (it only watched Seerr).
   same library, and watchlist auto-requests keep upstream's behaviour. Title
   pages carry `mediaInfo.joinable` and `joinableSeasons` for the buttons.
   Needs the watchdog of mcp-tools `feat/shared-requests` first, and Media
-  Pipeline 1.21.0 for the progress and cancelling. An admin's Delete Request
+  Pipeline 1.21.0 for the progress and cancelling. That pipeline clears a title
+  with `DELETE /media/{id}?unused=true`, which is refused (409) while anybody
+  has a request for it. `POST /request` answers without other people's
+  requests. While the pipeline's `GIVE_DOWNLOADS` is off, a download somebody
+  else waits for can't be cancelled by the one who has it (its `cancelHeld`
+  takes the button away). An admin's Delete Request
   on the website doesn't touch the seedbox; Cancel does. Code:
   `server/lib/joinedRequest.ts`, `MediaRequest.request()`,
   `MediaRequestSubscriber`, `server/routes/request.ts`.

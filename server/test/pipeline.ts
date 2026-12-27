@@ -30,8 +30,10 @@ import {
 } from '@server/lib/pipelineStatus';
 import { resetTitleLibraries } from '@server/lib/titleLibraries';
 import { isAuthenticated } from '@server/middleware/auth';
+import mediaRoutes from '@server/routes/media';
 import pipelineRoutes from '@server/routes/pipeline';
 import requestRoutes from '@server/routes/request';
+import userRoutes from '@server/routes/user';
 import { MediaRequestSubscriber } from '@server/subscriber/MediaRequestSubscriber';
 import express from 'express';
 import * as OpenApiValidator from 'express-openapi-validator';
@@ -256,6 +258,8 @@ export function pipelineApp() {
   });
   app.use('/api/v1/pipeline', isAuthenticated(), pipelineRoutes);
   app.use('/api/v1/request', isAuthenticated(), requestRoutes);
+  app.use('/api/v1/media', isAuthenticated(), mediaRoutes);
+  app.use('/api/v1/user', isAuthenticated(), userRoutes);
   app.use(
     (
       err: { status?: number; message?: string },

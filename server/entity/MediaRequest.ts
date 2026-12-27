@@ -638,6 +638,7 @@ export class MediaRequest {
   // Levac: not a column. Somebody else's request has all of it fetched (see
   // markJoined in server/lib/joinedRequest.ts).
   public joined?: boolean;
+  public joinedSeasons?: number[];
 
   constructor(init?: Partial<MediaRequest>) {
     Object.assign(this, init);

@@ -5,7 +5,7 @@ import {
   MediaStatus,
   MediaType,
 } from '@server/constants/media';
-import dataSource, { getRepository } from '@server/datasource';
+import { getRepository } from '@server/datasource';
 import Media from '@server/entity/Media';
 import {
   BlocklistedMediaError,
@@ -34,7 +34,11 @@ import {
   requestFanoutHelp,
   resolveOwner,
 } from '@server/lib/fanout';
-import { forgetJoined, passOn, takenSeasons } from '@server/lib/joinedRequest'; // Levac fork
+import {
+  forgetJoined,
+  markJoined,
+  takenSeasons,
+} from '@server/lib/joinedRequest'; // Levac fork
 import { libraryAccess, requestOwnerPatterns } from '@server/lib/libraryAccess';
 import {
   keepOwnDestination,
@@ -55,23 +59,25 @@ import requestLock, {
   userKey,
 } from '@server/utils/requestLock';
 import { Router } from 'express';
+import { omit } from 'lodash';
 import { Brackets } from 'typeorm';
 
 const requestRoutes = Router();
 
-/** Levac fork: whoever joined a request that is gone now still gets the title. */
-async function handOver(media: Media, is4k: boolean) {
-  const subscriber = new MediaRequestSubscriber();
-  await passOn(media, is4k, async (next) => {
-    await subscriber.sendToRadarr(next, dataSource.manager);
-    await subscriber.sendToSonarr(next, dataSource.manager);
-  }).catch((e) =>
-    logger.error('Could not pass a download on to the next request', {
-      label: 'Media Request',
-      mediaId: media.id,
-      errorMessage: e.message,
-    })
-  );
+/**
+ * Levac fork: a new request as its maker may see it. Upstream answers with the
+ * title and everybody's requests for it, their users' permissions included.
+ */
+function asAnswer(request: MediaRequest, user: User) {
+  return {
+    ...request,
+    media: omit(request.media.filter(user), ['requests', 'watchlists']),
+    requestedBy:
+      request.requestedBy?.id === user.id
+        ? request.requestedBy
+        : request.requestedBy?.filter(),
+    modifiedBy: request.modifiedBy?.filter(),
+  };
 }
 
 const fanoutFailure = (
@@ -392,6 +398,10 @@ requestRoutes.get<Record<string, unknown>, RequestResultsResponse>(
         .skip(skip)
         .getManyAndCount();
 
+      // Levac: whose download it is, for the Media Pipeline (and managers).
+      if (req.user?.hasPermission(Permission.MANAGE_REQUESTS))
+        await markJoined(requests);
+
       const settings = getSettings();
 
       // get all quality profiles for every configured sonarr server
@@ -532,7 +542,9 @@ requestRoutes.post<never, MediaRequest, MediaRequestBody>(
         req.user
       );
 
-      return res.status(201).json(request);
+      return res
+        .status(201)
+        .json(asAnswer(request, req.user) as unknown as MediaRequest);
     } catch (error) {
       if (!(error instanceof Error)) {
         return;
@@ -668,6 +680,8 @@ requestRoutes.get('/:requestId', async (req, res, next) => {
         message: 'You do not have permission to view this request.',
       });
     }
+    if (req.user?.hasPermission(Permission.MANAGE_REQUESTS))
+      await markJoined([request]); // Levac
 
     return res.status(200).json(request);
   } catch (e) {
@@ -938,14 +952,15 @@ requestRoutes.delete('/:requestId', async (req, res, next) => {
       }
 
       const { media, is4k } = request;
+      // Nobody joins it any more once it is gone; whoever had takes over.
       await mediaLock.dispatch(
         mediaKey(media.mediaType, media.tmdbId),
         async () => {
           await requestRepository.remove(request);
           await forgetJoined(requestId);
-          await handOver(media, is4k);
         }
       );
+      await new MediaRequestSubscriber().handOver(media, is4k);
 
       return res.status(204).send();
     });

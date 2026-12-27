@@ -12,18 +12,19 @@ import {
   MediaStatus,
   MediaType,
 } from '@server/constants/media';
-import { getRepository } from '@server/datasource';
+import dataSource, { getRepository } from '@server/datasource';
 import Media from '@server/entity/Media';
 import { MediaRequest } from '@server/entity/MediaRequest';
 import Season from '@server/entity/Season';
 import SeasonRequest from '@server/entity/SeasonRequest';
-import { shareDownload } from '@server/lib/joinedRequest';
+import { passOn, shareDownload } from '@server/lib/joinedRequest';
 import { skipsSearch } from '@server/lib/noSearch';
 import notificationManager, { Notification } from '@server/lib/notifications';
 import { pipelineSources } from '@server/lib/pipelineStatus';
 import { getSettings } from '@server/lib/settings';
 import logger from '@server/logger';
 import { withNestedTransaction } from '@server/utils/nestedTransaction';
+import { mediaKey, mediaLock } from '@server/utils/requestLock';
 import { isEqual, truncate } from 'lodash';
 import type {
   EntityManager,
@@ -202,6 +203,37 @@ export class MediaRequestSubscriber implements EntitySubscriberInterface<MediaRe
         mediaId: entity.id,
       });
     }
+  }
+
+  /**
+   * Levac fork: whoever joined a request that is gone, or that [failed] to reach
+   * Radarr or Sonarr, still gets the title (server/lib/joinedRequest.ts). Takes
+   * the title's lock, so never call it from inside a transaction.
+   */
+  public async handOver(
+    media: Media,
+    is4k: boolean,
+    failed = false
+  ): Promise<void> {
+    await mediaLock
+      .dispatch(mediaKey(media.mediaType, media.tmdbId), () =>
+        passOn(
+          media,
+          is4k,
+          async (next) => {
+            await this.sendToRadarr(next, dataSource.manager);
+            await this.sendToSonarr(next, dataSource.manager);
+          },
+          failed
+        )
+      )
+      .catch((e) =>
+        logger.error('Could not pass a download on to the next request', {
+          label: 'Media Request',
+          mediaId: media.id,
+          errorMessage: e.message,
+        })
+      );
   }
 
   public async sendToRadarr(
@@ -492,6 +524,7 @@ export class MediaRequestSubscriber implements EntitySubscriberInterface<MediaRe
               media,
               Notification.MEDIA_FAILED
             );
+            await this.handOver(entity.media, entity.is4k, true);
           })
           .finally(() => {
             radarr.clearCache({
@@ -905,6 +938,7 @@ export class MediaRequestSubscriber implements EntitySubscriberInterface<MediaRe
               media,
               Notification.MEDIA_FAILED
             );
+            await this.handOver(entity.media, entity.is4k, true);
           })
           .finally(() => {
             sonarr.clearCache({

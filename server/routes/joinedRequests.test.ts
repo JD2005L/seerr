@@ -83,11 +83,14 @@ interface Item {
 /** Radarr and Sonarr in one: what was added, and every search. */
 const arr = {
   down: false,
+  /** Holds what is added until it is let go, then refuses it when told to. */
+  hold: null as Promise<boolean> | null,
   items: new Map<string, Item>(),
   added: [] as { what: string; body: Record<string, unknown> }[],
   searches: [] as Record<string, unknown>[],
   reset() {
     this.down = false;
+    this.hold = null;
     this.items.clear();
     this.added = [];
     this.searches = [];
@@ -96,7 +99,7 @@ const arr = {
 const server = http.createServer((req, res) => {
   let text = '';
   req.on('data', (chunk) => (text += chunk));
-  req.on('end', () => {
+  req.on('end', async () => {
     const url = new URL(req.url ?? '', 'http://arr');
     const what = url.pathname.split('/').slice(3).join('/');
     const kind = what.split('/')[0];
@@ -122,7 +125,13 @@ const server = http.createServer((req, res) => {
       return answer(201, {});
     }
     if (what === 'episode') return answer(200, []);
+    if (req.method === 'GET' && /^(movie|series)\/\d+$/.test(what)) {
+      const item = arr.items.get(kind);
+      return item ? answer(200, item) : answer(404, {});
+    }
     if (req.method === 'POST' || req.method === 'PUT') {
+      const { hold } = arr;
+      if (hold && !(await hold)) return answer(500, {});
       const item = { id: 7, isAvailable: true, titleSlug: 'it', ...body };
       arr.items.set(kind, item);
       if (req.method === 'POST') {
@@ -431,6 +440,157 @@ describe('a movie somebody else asked for', () => {
   });
 });
 
+describe('when the request that has it fetched goes', () => {
+  const user = (method: 'get' | 'delete', who: User, url: string) =>
+    request(app)[method](`/api/v1${url}`).set('x-test-user', String(who.id));
+
+  it('sends the next one when Radarr no longer has it', async () => {
+    const a = await askMovie(sam);
+    await handedOff();
+    const b = await askMovie(robin);
+    // The pipeline took it out of Radarr; Seerr still remembers its number.
+    arr.items.clear();
+    arr.added = [];
+    await call('delete', jo, `/${a.body.id}`);
+    await until(() => arr.added.length);
+    assert.equal(arr.added[0].body.rootFolderPath, '/library/robin/Movies');
+    assert.equal((await joinedAmong([b.body.id])).size, 0);
+  });
+
+  it('sends nothing when Radarr cannot be asked', async () => {
+    const a = await askMovie(sam);
+    await handedOff();
+    const b = await askMovie(robin);
+    arr.down = true;
+    await call('delete', jo, `/${a.body.id}`);
+    await settle();
+    assert.equal((await saved(b.body.id)).status, MediaRequestStatus.APPROVED);
+    assert.equal(arr.added.length, 1);
+  });
+
+  it('sends the next one when Radarr refuses it', async () => {
+    let letGo: (ok: boolean) => void = () => undefined;
+    arr.hold = new Promise((ok) => (letGo = ok));
+    const a = await askMovie(sam);
+    const b = await askMovie(robin);
+    const c = await call('post', jo, '').send({
+      mediaType: 'movie',
+      mediaId: MOVIE,
+    });
+    assert.equal((await joinedAmong([b.body.id, c.body.id])).size, 2);
+    letGo(false);
+    arr.hold = null;
+    await handedOff();
+    await settle();
+    assert.equal((await saved(a.body.id)).status, MediaRequestStatus.FAILED);
+    assert.equal(arr.added.length, 1);
+    assert.equal(arr.added[0].body.rootFolderPath, '/library/robin/Movies');
+    const joined = await joinedAmong([b.body.id, c.body.id]);
+    assert.deepEqual([...joined.keys()], [c.body.id]);
+  });
+
+  it('sends the next one when Sonarr refuses it, though it has the show', async () => {
+    await askShow(sam, [1]);
+    await handedOff();
+    let letGo: (ok: boolean) => void = () => undefined;
+    arr.hold = new Promise((ok) => (letGo = ok));
+    const a = await askShow(jo, [2]);
+    const b = await askShow(robin, [1, 2]);
+    assert.equal((await joinedAmong([b.body.id])).get(b.body.id)?.whole, true);
+    arr.searches = [];
+    letGo(false);
+    arr.hold = null;
+    await until(() => arr.searches.length);
+    await settle();
+    assert.equal((await saved(a.body.id)).status, MediaRequestStatus.FAILED);
+    assert.deepEqual(arr.searches, [
+      { name: 'SeasonSearch', seriesId: 7, seasonNumber: 2 },
+    ]);
+    assert.deepEqual((await joinedAmong([b.body.id])).get(b.body.id), {
+      seasons: [1],
+      whole: false,
+    });
+  });
+
+  it('goes on for others when the account is deleted', async () => {
+    await askMovie(sam);
+    await handedOff();
+    const b = await askMovie(robin);
+    const c = await call('post', jo, '').send({
+      mediaType: 'movie',
+      mediaId: MOVIE,
+    });
+    arr.items.clear();
+    arr.added = [];
+    const admin = await person('admin', 106, Permission.ADMIN);
+    const res = await user('delete', admin, `/user/${sam.id}`);
+    assert.equal(res.status, 200, res.text);
+    await until(() => arr.added.length);
+    await settle();
+    assert.equal(arr.added.length, 1);
+    assert.equal(arr.added[0].body.rootFolderPath, '/library/robin/Movies');
+    const joined = await joinedAmong([b.body.id, c.body.id]);
+    assert.deepEqual([...joined.keys()], [c.body.id]);
+  });
+
+  it('does not take somebody else with it when the title is cleared', async () => {
+    const a = await askMovie(sam);
+    await handedOff();
+    const { id } = await media();
+    await call('delete', jo, `/${a.body.id}`);
+    // Asked for at the same moment, whoever is first.
+    const [b, cleared] = await Promise.all([
+      askMovie(robin),
+      user('delete', jo, `/media/${id}?unused=true`),
+    ]);
+    assert.equal(b.status, 201, b.text);
+    assert.ok([204, 409].includes(cleared.status), cleared.text);
+    assert.equal((await saved(b.body.id)).status, MediaRequestStatus.APPROVED);
+    const now = (await media()).id;
+    assert.equal(
+      (await user('delete', jo, `/media/${now}?unused=true`)).status,
+      409
+    );
+    await call('delete', jo, `/${b.body.id}`);
+    assert.equal(
+      (await user('delete', jo, `/media/${now}?unused=true`)).status,
+      204
+    );
+  });
+
+  it('tells managers whose download it is', async () => {
+    const a = await askShow(sam, [1, 2]);
+    await handedOff();
+    const b = await askShow(robin, [2, 3]);
+    const one = await user('get', jo, `/request/${b.body.id}`);
+    assert.deepEqual([one.body.joined, one.body.joinedSeasons], [false, [2]]);
+    const all = await user('get', jo, '/request');
+    assert.deepEqual(
+      all.body.results.map((r: MediaRequest) => [r.id, r.joinedSeasons]),
+      [
+        [b.body.id, [2]],
+        [a.body.id, []],
+      ]
+    );
+    const own = await user('get', robin, `/request/${b.body.id}`);
+    assert.ok(!('joinedSeasons' in own.body));
+  });
+});
+
+describe('the answer to a request', () => {
+  it('says nothing about who else asked', async () => {
+    await askMovie(sam);
+    await handedOff();
+    for (const b of [await askMovie(robin), await askShow(robin, [1])]) {
+      assert.equal(b.status, 201, b.text);
+      assert.ok(!('requests' in b.body.media));
+      assert.ok(!b.text.includes('sam'), b.text);
+      assert.equal(b.body.requestedBy.id, robin.id);
+      assert.ok(b.body.media.tmdbId);
+    }
+  });
+});
+
 describe('a show somebody else asked for', () => {
   it('is joined where it overlaps and requested for the rest', async () => {
     await askShow(sam, [1, 2]);
@@ -587,6 +747,20 @@ describe('the buttons on a joined request', () => {
     );
     assert.equal(buttons(sam, a.body.id, 'transferring').cancel, false);
     assert.equal(buttons(sam, b.body.id, 'downloading').cancel, false);
+
+    // Somebody else waits for sam's download, says the pipeline.
+    const held = (user: User, id: number) =>
+      requestActions(
+        user,
+        all.find((r) => r.id === id) as MediaRequest,
+        { id, stage: 'downloading', cancelHeld: true, chooseHeld: true },
+        new Set(['cancel', 'grab', 'releases'])
+      );
+    assert.equal(buttons(sam, a.body.id, 'downloading').cancel, true);
+    assert.equal(buttons(sam, a.body.id, 'downloading').chooseDownload, true);
+    assert.equal(held(sam, a.body.id).cancel, false);
+    assert.equal(held(sam, a.body.id).chooseDownload, false);
+    assert.equal(held(robin, b.body.id).cancel, true);
   });
 });
 

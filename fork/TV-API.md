@@ -84,7 +84,10 @@ once.
   `POST /request` then answers 201 with an ordinary request of their own,
   pending or approved. It's downloaded once and lands in both libraries. Its
   progress, arrival notice and cancel work like any other; `chooseDownload` is
-  false on it, and `cancel` stays true until it's in their library.
+  false on it, and `cancel` stays true until it's in their library. The other
+  way round, `cancel` can be false on a request whose download has started
+  when somebody else waits for it too; cancelling anyway is a 409 with a
+  sentence to show, which never says who. Go by `actions`.
 - 409 on a movie: they (or somebody with the same library) asked already. 202
   on a show: no season left to ask for. A movie another library already has is
   copied, not requested: see libraries below.

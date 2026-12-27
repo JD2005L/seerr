@@ -49,6 +49,10 @@ export interface PipelineRow {
   steps?: Partial<PipelineStep>[];
   createdAt?: string | null;
   done?: boolean;
+  /** From 1.21.0: somebody else waits for its download, so it can't be cancelled. */
+  cancelHeld?: boolean;
+  /** From 1.21.0: it doesn't have its download fetched itself. */
+  chooseHeld?: boolean;
   declined?: boolean;
   /** The title in the requester's own Plex library, once it's there. */
   ratingKey?: string | null;

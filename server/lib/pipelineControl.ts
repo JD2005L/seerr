@@ -148,6 +148,7 @@ export function requestActions(
       can.has('releases') &&
       can.has('grab') &&
       waiting &&
+      !row.chooseHeld &&
       mayChoose(user, request),
     cancel:
       can.has('cancel') &&
@@ -155,7 +156,8 @@ export function requestActions(
       !inLibrary &&
       !row.done &&
       // Leaving somebody else's download stops nothing, so that's always possible.
-      (request.joined || CANCELLABLE.includes(row.stage ?? 'requested')) &&
+      (request.joined ||
+        (CANCELLABLE.includes(row.stage ?? 'requested') && !row.cancelHeld)) &&
       ownsOrManages(user, request),
   };
 }

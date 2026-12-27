@@ -15,6 +15,8 @@
 // Which seasons a request leaves to others is kept in a side table (none for a
 // movie), like media_request_nosearch, so upstream's migrations stay untouched.
 // It is worked out again each time a request would be handed off.
+import RadarrAPI from '@server/api/servarr/radarr';
+import SonarrAPI from '@server/api/servarr/sonarr';
 import {
   MediaRequestStatus,
   MediaStatus,
@@ -82,13 +84,20 @@ export async function joinedAmong(
   );
 }
 
-/** Sets `joined` on the requests that leave everything they ask for to others. */
+/**
+ * Sets `joined` on the requests that leave everything they ask for to others,
+ * and `joinedSeasons` to what of a show they do. The Media Pipeline goes by
+ * these too, so everybody agrees whose download it is.
+ */
 export async function markJoined<T extends MediaRequest>(
   requests: T[]
 ): Promise<T[]> {
   const joined = await joinedAmong(requests.map((r) => r.id));
-  for (const request of requests)
-    request.joined = joined.get(request.id)?.whole ?? false;
+  for (const request of requests) {
+    const row = joined.get(request.id);
+    request.joined = row?.whole ?? false;
+    request.joinedSeasons = row?.seasons ?? [];
+  }
   return requests;
 }
 
@@ -383,15 +392,56 @@ export async function joinableFor(media: Media, user: User): Promise<Joinable> {
 }
 
 /**
- * After a request was taken back or declined: when it was the one having the
- * title fetched, the oldest request that had joined it takes over. That only
- * means handing it off when the title never reached Radarr or Sonarr.
+ * Whether Radarr or Sonarr still has the title: what Seerr remembers says only
+ * that it did. Null when they can't be asked.
+ */
+async function stillThere(
+  media: Media,
+  is4k: boolean
+): Promise<boolean | null> {
+  const id = media[is4k ? 'externalServiceId4k' : 'externalServiceId'];
+  if (!id) return false;
+  const serviceId = media[is4k ? 'serviceId4k' : 'serviceId'];
+  const pick = <T extends { id: number; isDefault: boolean; is4k: boolean }>(
+    servers: T[]
+  ) =>
+    servers.find((s) => s.id === serviceId) ??
+    servers.find((s) => s.isDefault && s.is4k === is4k);
+  try {
+    if (media.mediaType === MediaType.MOVIE) {
+      const at = pick(getSettings().radarr);
+      if (!at) return null;
+      await new RadarrAPI({
+        apiKey: at.apiKey,
+        url: RadarrAPI.buildUrl(at, '/api/v3'),
+      }).getMovie({ id });
+    } else {
+      const at = pick(getSettings().sonarr);
+      if (!at) return null;
+      await new SonarrAPI({
+        apiKey: at.apiKey,
+        url: SonarrAPI.buildUrl(at, '/api/v3'),
+      }).getSeriesById(id);
+    }
+    return true;
+  } catch (e) {
+    const cause = (e as Error).cause as { response?: { status?: number } };
+    return cause?.response?.status === 404 ? false : null;
+  }
+}
+
+/**
+ * After a request is gone, was declined or [failed]: when it was the one having
+ * the title fetched, the oldest request that had joined it takes over. It is
+ * handed off when Radarr or Sonarr doesn't have the title, or, after a failure,
+ * may not have been told what this one asks for.
  * Called with the title's lock held, outside a transaction.
  */
 export async function passOn(
   media: Media,
   is4k: boolean,
-  handOff: (request: MediaRequest) => Promise<void>
+  handOff: (request: MediaRequest) => Promise<void>,
+  failed = false
 ): Promise<void> {
   const left = await getRepository(MediaRequest).find({
     where: {
@@ -402,10 +452,13 @@ export async function passOn(
     order: { id: 'ASC' },
   });
   const joined = await joinedAmong(left.map((r) => r.id));
-  for (const request of left) {
-    if (!joined.has(request.id)) continue;
-    if (request.media[is4k ? 'externalServiceId4k' : 'externalServiceId'])
-      await shareDownload(request, request.media, datasource.manager);
+  const waiting = left.filter((r) => joined.has(r.id));
+  if (!waiting.length) return;
+  // The media as it is now: the hand-off that failed or was taken back changed it.
+  const there = !failed && (await stillThere(waiting[0].media, is4k)) !== false;
+  for (const request of waiting) {
+    // Handing off works out again who joins whom, so only the first is sent.
+    if (there) await shareDownload(request, request.media, datasource.manager);
     else await handOff(request);
   }
 }
