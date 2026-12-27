@@ -6,7 +6,8 @@
 //                  a title in, it has to be in a library you can see; the last
 //                  copy is never taken out, only deleted
 //   delete         the same libraries, but the last copy (its files go for
-//                  good) only with MANAGE_REQUESTS
+//                  good) only with MANAGE_REQUESTS, or your own when
+//                  levac-deletes.json names you (levacDeletes.ts)
 //   track          MANAGE_REQUESTS, or the owner of a library the show is in
 //
 // The Media Pipeline does the work when it can. Until it offers "libraries"
@@ -34,6 +35,7 @@ import {
   normalizeOwner,
   toggleFanout,
 } from '@server/lib/fanout';
+import { mayDeleteOwnLastCopy } from '@server/lib/levacDeletes';
 import {
   freshLibraryIndex,
   libraryAccess,
@@ -223,6 +225,18 @@ const keepers = (
 const heldWhereVisible = (lines: Line[], access: LibraryAccess | null) =>
   lines.some((l) => l.has && canSee(access, l.owner));
 
+/** Being copied or taken out somewhere, going by the list. */
+const isMoving = (lines: Line[]) =>
+  lines.some((l) => l.state === 'adding' || l.state === 'removing');
+
+/**
+ * Whether this person may delete that library's copy, [last] being whether its
+ * files go too. The one rule for both the button and deleteTitle.
+ */
+const mayDelete = (user: User, owner: string, last: boolean) =>
+  managesRequests(user) ||
+  (owner === currentOwner(user) && (!last || mayDeleteOwnLastCopy(owner)));
+
 function helpFor(row: LedgerRow | undefined): TitleLibrary['help'] {
   if (!row?.help) return null;
   return {
@@ -263,9 +277,7 @@ function viewFor(
   const deleting = job?.state === 'deleting';
   // The ledger can take a few minutes to show the copy being deleted as such.
   const gone = new Set(deleting && job?.owner ? [job.owner] : []);
-  const moving =
-    deleting ||
-    lines.some((l) => l.state === 'adding' || l.state === 'removing');
+  const moving = deleting || isMoving(lines);
   return {
     libraries: lines
       .filter(
@@ -290,12 +302,11 @@ function viewFor(
           canAdd: theirs && l.canAdd && (manager || visible),
           canRemove: theirs && l.canRemove && !lastCopy && !deleting,
           canDelete:
-            theirs &&
             l.has &&
             !moving &&
             can.has('delete') &&
             can.has('libraries') &&
-            (manager || !lastCopy),
+            mayDelete(user, l.owner, lastCopy),
           lastCopy: theirs && lastCopy,
           help: helpFor(row),
           canAskAi:
@@ -399,7 +410,7 @@ async function removalsOnHold(
 
 /**
  * Taking out never touches the last copy, whoever asks. That is deleteTitle's,
- * which wants a request manager who was told that the files go.
+ * which wants somebody who may (mayDelete) and was told that the files go.
  */
 function refuseLastCopy(
   user: User,
@@ -410,7 +421,7 @@ function refuseLastCopy(
   if (!lines.some((l) => l.owner === owner && l.has))
     throw new PipelineError(409, "It isn't in that library.");
   if (keepers(lines, owner, gone).length) return;
-  throw managesRequests(user)
+  throw mayDelete(user, owner, true)
     ? new PipelineError(
         409,
         "It's the only copy, so its files would go too. Delete it instead if that's what you want."
@@ -601,10 +612,16 @@ export async function deleteTitle(
     if (!lines.some((l) => l.has && l.owner === owner))
       throw new PipelineError(409, "It isn't in that library any more.");
     const last = !keepers(lines, owner).length;
-    if (last && !managesRequests(user))
+    if (!mayDelete(user, owner, last))
       throw new PipelineError(
         403,
         "It's the only copy, so its files would be deleted for good. Only someone who manages requests can do that."
+      );
+    // Another library may be copying from this one. Pressed twice is fine.
+    if (!managesRequests(user) && !running && isMoving(lines))
+      throw new PipelineError(
+        409,
+        "It's being copied or taken out right now, so nothing was deleted. Try again in a few minutes."
       );
     if (last !== whole)
       throw new PipelineError(

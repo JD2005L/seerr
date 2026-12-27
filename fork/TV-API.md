@@ -102,7 +102,7 @@ was away.
 | One title's libraries | `GET /pipeline/title/{type}/{tmdbId}/libraries` | signed in; the libraries they can see |
 | Add, remove | `POST` the same `{"want": "add" or "remove", "owners"?}` | their own library; any for a manager. To add, the title must be in a library they can see. Never removes the last copy |
 | Follow | `GET`, `POST /pipeline/title/tv/{tmdbId}/follow` `{"follow": true}` | owner of a library the show is in, or a manager |
-| Delete a title | `POST /pipeline/title/{type}/{tmdbId}/delete` `{"whole", "owner"?}` | their own copy; any for a manager. The last copy: managers only |
+| Delete a title | `POST /pipeline/title/{type}/{tmdbId}/delete` `{"whole", "owner"?}` | their own copy; any for a manager. The last copy: managers, and for their own library the owners `levac-deletes.json` names |
 | Delete status | `GET` the same (new) | that library's owner, or a manager |
 | Episodes, read | `GET /pipeline/title/tv/{tmdbId}/episodes` | permission to request shows |
 | Episodes, ask | `POST` the same `{"seasons"?: [1], "episodes"?: [[2, 5]]}` | the same, with quota and approval as for a request |
@@ -150,9 +150,11 @@ is never read. Unknown query parameters are a 400.
   - Anything in `titles` but `tv:` or `movie:` and a number is a 400, as is a
     61st title.
 - **Delete** wants `whole`: whether the person was told the files go for good
-  (`lastCopy`). 409 means that changed since, and nothing was deleted. The
-  answer (202) is the job. **Status**: `{job}`, null when nothing is being
-  deleted.
+  (`lastCopy`). 409 means that changed since, or that the title is being copied
+  or taken out right now, and nothing was deleted. The answer (202) is the job.
+  Show the button by `canDelete`: it follows the same rule, last copy
+  included, so don't work it out from `lastCopy` or from who is a manager.
+  **Status**: `{job}`, null when nothing is being deleted.
 - **Episodes**: `ShowEpisodes`, plus `note` after asking. Seasons in `wholeOnly`
   need approval and can only be asked for whole.
 
