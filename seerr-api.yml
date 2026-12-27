@@ -6762,6 +6762,48 @@ paths:
           description: Not found, not visible to the caller, or not something this pipeline can do
         '503':
           description: The pipeline could not be reached, or its data could not be read
+  /pipeline/imdb:
+    get:
+      summary: IMDb scores for up to 60 movies and shows
+      description: >-
+        Levac fork, for the Levac TV app. A null score means IMDb has none; a
+        title left out of scores could not be looked up just now. available is
+        false when the pipeline is not configured, unreachable or can't give them.
+      tags: [request]
+      parameters:
+        - in: query
+          name: titles
+          required: true
+          description: Comma separated TMDB ids, each prefixed with tv or movie
+          # Lets the : and , be sent as they are.
+          allowReserved: true
+          schema: { type: string }
+          example: tv:1396,movie:603
+      security:
+        - cookieAuth: []
+        - apiKey: []
+      responses:
+        '200':
+          description: The scores, by title as it was asked for
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  available: { type: boolean }
+                  scores:
+                    type: object
+                    additionalProperties:
+                      type: object
+                      nullable: true
+                      properties:
+                        imdbId: { type: string }
+                        rating: { type: number }
+                        votes: { type: integer }
+        '400':
+          description: Invalid input
+        '403':
+          description: Permission denied
   /pipeline/requests/{requestId}:
     get:
       summary: One request with its history

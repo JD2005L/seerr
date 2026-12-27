@@ -365,6 +365,144 @@ describe('choosing a download', () => {
   });
 });
 
+describe('IMDb scores', () => {
+  const SHOW = 1396;
+  const score = { imdbId: 'tt0903747', rating: 9.5, votes: 2_400_000 };
+  const NONE = { available: false, scores: {} };
+  const url = (titles: string) => `/pipeline/imdb?titles=${titles}`;
+  const ask = async (titles = `tv:${SHOW},movie:${MOVIE}`) => {
+    const res = await get(people.casey, url(titles));
+    assert.equal(res.status, 200, res.text);
+    return res.body;
+  };
+  const asked = () => fake.calls.filter((c) => c.path.startsWith('/api/imdb'));
+  const scores = (body: unknown) => fake.on('GET /api/imdb', [200, body]);
+
+  beforeEach(() =>
+    scores({
+      ready: true,
+      scores: { [`tv:${SHOW}`]: score, 'movie:603': null },
+    })
+  );
+
+  it('needs a login', async () => {
+    assert.equal((await get(null, url(`tv:${SHOW}`))).status, 403);
+    assert.deepEqual(fake.calls, []);
+  });
+
+  it('gives anyone signed in the scores, and null where IMDb has none', async () => {
+    const want = {
+      available: true,
+      scores: { [`tv:${SHOW}`]: score, [`movie:${MOVIE}`]: null },
+    };
+    assert.deepEqual(await ask(), want);
+    // Encoded, and twice the same title.
+    assert.deepEqual(await ask('tv%3A1396%2Cmovie%3A603%2Ctv%3A1396'), want);
+    for (const call of asked()) {
+      assert.equal(call.key, CONTROL_KEY);
+      const sent = new URL(call.path, fake.url).searchParams;
+      assert.deepEqual([...sent], [['titles', 'tv:1396,movie:603']]);
+    }
+    assert.equal(asked().length, 2);
+  });
+
+  it('passes on only the score, and only for titles that were asked for', async () => {
+    scores({
+      ready: true,
+      path: '/data/imdb',
+      scores: { 'tv:1396': { ...score, title: 'x' }, 'tv:2': score },
+    });
+    assert.deepEqual(await ask(), {
+      available: true,
+      scores: { 'tv:1396': score },
+    });
+  });
+
+  it('leaves out what could not be looked up or makes no sense', async () => {
+    scores({ ready: false, scores: {} });
+    assert.deepEqual(await ask(), { available: true, scores: {} });
+    for (const odd of [
+      {},
+      'tt1',
+      { ...score, rating: '9.5' },
+      { ...score, votes: null },
+      { ...score, imdbId: 'https://example.com/' },
+    ]) {
+      scores({ ready: true, scores: { 'tv:1396': odd, 'movie:603': null } });
+      assert.deepEqual(await ask(), {
+        available: true,
+        scores: { 'movie:603': null },
+      });
+    }
+  });
+
+  it('refuses anything but 1 to 60 titles', async () => {
+    const many = (n: number) =>
+      Array.from({ length: n }, (_, i) => `tv:${i + 1}`).join(',');
+    for (const query of [
+      '',
+      '?titles=',
+      '?titles=1396',
+      '?titles=tv:',
+      '?titles=tv:0',
+      '?titles=tv:-1',
+      '?titles=tv:1.5',
+      '?titles=tv:01396',
+      '?titles=tv:99999999999',
+      '?titles=tv:2147483648',
+      '?titles=TV:1396',
+      '?titles=person:1',
+      '?titles=tv:1396,',
+      '?titles=tv:1396,,movie:603',
+      '?titles=tv:1396,%20movie:603',
+      '?titles=tv:1396%0A',
+      '?titles=tv:1396%26fresh=1',
+      '?titles=tv:1396/../requests',
+      '?titles=tv:1396&titles=movie:603',
+      '?titles[]=tv:1396',
+      '?titles=tv:1396&fresh=1',
+      `?titles=${many(61)}`,
+    ]) {
+      const res = await get(people.jo, `/pipeline/imdb${query}`);
+      assert.equal(res.status, 400, query);
+    }
+    assert.deepEqual(fake.calls, []);
+    assert.equal((await ask(many(60))).available, true);
+  });
+
+  it("says so when the pipeline is away, refuses the key or can't", async () => {
+    for (const reply of [
+      [401, { error: 'bad key' }],
+      [404, { error: 'not found' }],
+      [500, 'Traceback'],
+      [200, 'not what was asked'],
+      'hang',
+    ] as const) {
+      pipelineTimeouts.read = 200;
+      fake.on('GET /api/imdb', reply as [number, unknown]);
+      assert.deepEqual(await ask(), NONE, String(reply));
+    }
+    const before = asked().length;
+    fake.on('GET /api/capabilities', [200, { actions: ['libraries'] }]);
+    forget();
+    assert.deepEqual(await ask(), NONE);
+    fake.on('GET /api/capabilities', [401, { error: 'bad key' }]);
+    forget();
+    assert.deepEqual(await ask(), NONE);
+    pipelineSources.config = () => ({ url: fake.url, key: READ_KEY });
+    forget();
+    assert.deepEqual(await ask(), NONE);
+    pipelineSources.config = () => ({
+      url: 'http://127.0.0.1:1',
+      key: READ_KEY,
+      controlKey: CONTROL_KEY,
+    });
+    forget();
+    assert.deepEqual(await ask(), NONE);
+    assert.equal(asked().length, before);
+  });
+});
+
 describe('a pipeline that is older, down or slow', () => {
   const off = {
     recheck: false,

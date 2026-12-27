@@ -71,6 +71,9 @@ once.
 - **Leave out `rootFolder`, `tags`, `serverId` and `userId`.** For a non-manager
   the first three are thrown away and their own override rules decide, and
   `userId` is a 403, even their own. A manager may still send them.
+- **A person's own override rule must be on the default Radarr or Sonarr
+  server.** One on another server is ignored unless they have the Advanced
+  Requests permission: their request goes to the default server's folder.
 - Somebody with no library of their own can still ask: it goes to the Radarr or
   Sonarr server's default folder, as on the web. Hide the button if that isn't
   wanted; `GET /pipeline/title/.../libraries` lists none that is `mine`.
@@ -103,33 +106,11 @@ was away.
 | Delete status | `GET` the same (new) | that library's owner, or a manager |
 | Episodes, read | `GET /pipeline/title/tv/{tmdbId}/episodes` | permission to request shows |
 | Episodes, ask | `POST` the same `{"seasons"?: [1], "episodes"?: [[2, 5]]}` | the same, with quota and approval as for a request |
-| IMDb score, movies | `GET /movie/{tmdbId}/ratingscombined`: `imdb.criticsScore` | signed in |
-| IMDb score, shows | missing, see below. `GET /tv/{tmdbId}/ratings` has Rotten Tomatoes | signed in |
+| IMDb scores | `GET /pipeline/imdb?titles=tv:1396,movie:603` (new): 1 to 60 titles, by TMDB id | signed in |
 
 Leave out `owner`, `owners` and `userId` unless the person is a manager: without
 them it is always the caller's own, and somebody else's is a 403. A `ratingKey`
 is never read. Unknown query parameters are a 400.
-
-### Missing: IMDb scores for shows
-
-The pipeline serves these to the TV app today. This server can't pass them on
-yet, because the pipeline's call for them is written down nowhere in this
-repository: `pipelineClient.ts` has no such call, and `imdb` is not among the
-actions of `GET /api/capabilities` it knows. Seerr's own IMDb source
-(`server/api/rating/imdbRadarrProxy.ts`) looks up movies only. A guessed path
-would look finished and answer nothing.
-
-To finish it, somebody who can read the pipeline or the TV app has to say:
-
-1. the method and path, and whether it takes one title or several;
-2. which ids it takes (TMDB or IMDb) and how movies and shows are told apart;
-3. the answer's shape, and what it says for a title without a score;
-4. whether the read key is enough, and the capability's name if it has one.
-
-Then it is one function in `pipelineClient.ts` and one signed-in route with
-checked ids and a trimmed answer. Until that is live, a TV app without the
-pipeline key shows no IMDb score for shows, admins included: don't take the key
-out of the TV app before then unless that is acceptable.
 
 ### Where the answers differ from the pipeline's own
 
@@ -160,6 +141,14 @@ out of the TV app before then unless that is acceptable.
 - **One title's libraries**: `{libraries, job}`. Each has `mine`, `has`,
   `state`, `canAdd`, `canRemove`, `canDelete` and `lastCopy`. **Add, remove**:
   `{results: [{owner, error}]}`; a 200 can hold an error for one library.
+- **IMDb scores**: `{available, scores}`, with
+  `{"tv:1396": {imdbId, rating, votes}, "movie:603": null}` in `scores`.
+  - `null`: IMDb has no score for it. A title that isn't in `scores` couldn't be
+    looked up just now: ask again later.
+  - `available: false`, with no scores, is a 200 too: the pipeline is away, is
+    too old to have this, or refuses the key. Show no score and ask again later.
+  - Anything in `titles` but `tv:` or `movie:` and a number is a 400, as is a
+    61st title.
 - **Delete** wants `whole`: whether the person was told the files go for good
   (`lastCopy`). 409 means that changed since, and nothing was deleted. The
   answer (202) is the job. **Status**: `{job}`, null when nothing is being

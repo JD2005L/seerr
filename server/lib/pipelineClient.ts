@@ -28,6 +28,7 @@ export const PIPELINE_ACTIONS = [
   'follow',
   'delete',
   'libraries',
+  'imdb',
 ] as const;
 export type PipelineAction = (typeof PIPELINE_ACTIONS)[number];
 
@@ -260,6 +261,19 @@ export interface RawLibraryIndex {
   }[];
 }
 
+export interface RawImdbScores {
+  ready?: boolean;
+  /** By title, "tv:1396". Null: IMDb has no score; left out: ask again later. */
+  scores?: Record<
+    string,
+    { imdbId?: unknown; rating?: unknown; votes?: unknown } | null
+  >;
+}
+
+/** A title as the IMDb call names it: "tv:1396" or "movie:603". */
+export const imdbKey = (type: MediaType, tmdbId: number) =>
+  `${type === MediaType.MOVIE ? 'movie' : 'tv'}:${tmdbId}`;
+
 const title = (type: MediaType, tmdbId: number) =>
   `/api/title/${type === MediaType.MOVIE ? 'movie' : 'tv'}/${tmdbId}`;
 const libraries = (type: MediaType, tmdbId: number) =>
@@ -325,6 +339,15 @@ export const pipelineClient = {
 
   /** Every title on Plex with whose libraries hold it, and each show's follow state. */
   libraryIndex: () => call<RawLibraryIndex>('GET', '/api/libraries'),
+
+  /** IMDb's scores for up to 60 titles at once. */
+  imdb: (titles: { type: MediaType; tmdbId: number }[]) =>
+    call<RawImdbScores>('GET', '/api/imdb', {
+      params: {
+        titles: titles.map((t) => imdbKey(t.type, t.tmdbId)).join(','),
+      },
+      timeout: pipelineTimeouts.read,
+    }),
 
   libraries: (type: MediaType, tmdbId: number, fresh: boolean) =>
     call<RawTitleLibraries>('GET', libraries(type, tmdbId), {

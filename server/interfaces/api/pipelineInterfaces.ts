@@ -113,6 +113,22 @@ export interface PipelineTitle {
   };
 }
 
+export interface ImdbScore {
+  imdbId: string;
+  rating: number;
+  votes: number;
+}
+
+export interface ImdbScores {
+  /** False when the pipeline is away or can't be asked for scores. */
+  available: boolean;
+  /**
+   * By title, "tv:1396" or "movie:603". Null: IMDb has no score for it. A title
+   * that isn't here couldn't be looked up just now.
+   */
+  scores: Record<string, ImdbScore | null>;
+}
+
 export interface PipelineRelease {
   /** Our own id for the search result; the indexer's links stay on the server. */
   id: string;

@@ -10,6 +10,7 @@ import {
   askAi,
   cancelRequest,
   grabRelease,
+  imdbScores,
   recheckRequest,
   requestDetail,
   requestList,
@@ -55,6 +56,19 @@ function mediaType(value: unknown): MediaType {
   if (value === 'movie') return MediaType.MOVIE;
   if (value === 'tv') return MediaType.TV;
   throw bad('The type must be movie or tv.');
+}
+
+const MAX_IMDB_TITLES = 60;
+
+/** "tv:1396,movie:603" as titles, each once. */
+function imdbTitles(value: unknown) {
+  const listed = typeof value === 'string' ? value.split(',') : [];
+  if (!listed.length || listed.length > MAX_IMDB_TITLES)
+    throw bad(`titles must list 1 to ${MAX_IMDB_TITLES} titles.`);
+  return [...new Set(listed)].map((entry) => {
+    const [, type, tmdbId] = /^(tv|movie):([1-9]\d{0,9})$/.exec(entry) ?? [];
+    return { type: mediaType(type), tmdbId: id(tmdbId, 'title ID') };
+  });
 }
 
 function flag(value: unknown): boolean {
@@ -143,7 +157,7 @@ pipelineRoutes.get('/', async (req, res) => {
   }
 });
 
-// The next two are the Levac TV app's lists (fork/TV-API.md).
+// The next three are for the Levac TV app (fork/TV-API.md).
 pipelineRoutes.get(
   '/requests',
   answer((user) => requestList(user))
@@ -152,6 +166,12 @@ pipelineRoutes.get(
 pipelineRoutes.get(
   '/libraries',
   answer((user) => libraryTitles(user))
+);
+
+// ?titles=tv:1396,movie:603, by TMDB id.
+pipelineRoutes.get(
+  '/imdb',
+  answer((_user, req) => imdbScores(imdbTitles(req.query.titles)))
 );
 
 // ---------------------------------------------------------------- one request

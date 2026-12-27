@@ -276,6 +276,7 @@ describe('signing a TV in', () => {
       '/pipeline/requests',
       '/pipeline/requests/1',
       '/pipeline/libraries',
+      '/pipeline/imdb?titles=tv:1396',
       `/pipeline/title/movie/${MOVIE}/delete`,
       '/levactv/release',
       '/levactv/release/apk',
@@ -495,6 +496,26 @@ describe('requesting from a TV', () => {
       const made = await saved(res.body.id);
       assert.equal(made.rootFolder, '/library/sam/Cartoons');
       assert.equal(made.profileId, 9);
+    }
+  });
+
+  it("keeps a matching rule's tags when it names no folder", async () => {
+    await getRepository(OverrideRule).save(
+      new OverrideRule({ radarrServiceId: 1, genre: '16', tags: '30,11' })
+    );
+    let mediaId = MOVIE;
+    for (const advanced of [0, Permission.REQUEST_ADVANCED]) {
+      await getRepository(User).update(sam.id, {
+        permissions: sam.permissions | advanced,
+      });
+      extra.set(++mediaId, { genres: [{ id: 16, name: 'Animation' }] });
+      const res = await (
+        await tv('sam-tv')
+      ).post('/request', { mediaType: 'movie', mediaId, tags: [99] });
+      assert.equal(res.status, 201, res.text);
+      const made = await saved(res.body.id);
+      assert.equal(made.rootFolder, '/library/sam/Movies');
+      assert.deepEqual(made.tags?.map(Number), [11, 30]);
     }
   });
 
