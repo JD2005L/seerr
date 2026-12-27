@@ -52,6 +52,8 @@ const messages = defineMessages('components.RequestModal', {
   noSeasonsAvailable:
     'All of the selected seasons are already requested or available.',
   pendingapproval: 'Your request is pending approval.',
+  joins:
+    'Some seasons are already on their way or on Plex. The ones you pick go into your library too when they arrive.',
 });
 
 interface RequestModalProps extends React.HTMLAttributes<HTMLDivElement> {
@@ -293,8 +295,16 @@ const TvRequestModal = ({
       )
       .map((season) => season.seasonNumber);
 
-    return [...requestedSeasons, ...availableSeasons];
+    return [...requestedSeasons, ...availableSeasons].filter(
+      (season) => !isJoinable(season)
+    );
   };
+
+  // Levac fork: on its way or here for somebody else, so it can be asked for too
+  const isJoinable = (seasonNumber: number): boolean =>
+    !is4k &&
+    (!editRequest || editRequest.requestedBy.id === user?.id) &&
+    !!data?.mediaInfo?.joinableSeasons?.includes(seasonNumber);
 
   const isSelectedSeason = (seasonNumber: number): boolean =>
     selectedSeasons.includes(seasonNumber);
@@ -536,6 +546,11 @@ const TvRequestModal = ({
           }
         />
       )}
+      {!editRequest && getAllSeasons().some(isJoinable) && (
+        <div className="mt-6">
+          <Alert title={intl.formatMessage(messages.joins)} type="info" />
+        </div>
+      )}
       <div className="flex flex-col">
         <div className="-mx-4 sm:mx-0">
           <div className="inline-block min-w-full py-2 align-middle">
@@ -612,6 +627,11 @@ const TvRequestModal = ({
                           sn[is4k ? 'status4k' : 'status'] !==
                             MediaStatus.DELETED
                       );
+                      const taken =
+                        !isJoinable(season.seasonNumber) &&
+                        (!!mediaSeason ||
+                          (!!seasonRequest &&
+                            !editingSeasons.includes(season.seasonNumber)));
                       return (
                         <tr key={`season-${season.id}`}>
                           <td
@@ -624,12 +644,7 @@ const TvRequestModal = ({
                               role="checkbox"
                               tabIndex={0}
                               aria-checked={
-                                !!mediaSeason ||
-                                (!!seasonRequest &&
-                                  !editingSeasons.includes(
-                                    season.seasonNumber
-                                  )) ||
-                                isSelectedSeason(season.seasonNumber)
+                                taken || isSelectedSeason(season.seasonNumber)
                               }
                               onClick={() => toggleSeason(season.seasonNumber)}
                               onKeyDown={(e) => {
@@ -638,12 +653,10 @@ const TvRequestModal = ({
                                 }
                               }}
                               className={`relative inline-flex h-5 w-10 flex-shrink-0 cursor-pointer items-center justify-center pt-2 focus:outline-none ${
-                                mediaSeason ||
+                                taken ||
                                 (quota?.tv.limit &&
                                   currentlyRemaining <= 0 &&
-                                  !isSelectedSeason(season.seasonNumber)) ||
-                                (!!seasonRequest &&
-                                  !editingSeasons.includes(season.seasonNumber))
+                                  !isSelectedSeason(season.seasonNumber))
                                   ? 'opacity-50'
                                   : ''
                               }`}
@@ -651,12 +664,7 @@ const TvRequestModal = ({
                               <span
                                 aria-hidden="true"
                                 className={`${
-                                  !!mediaSeason ||
-                                  (!!seasonRequest &&
-                                    !editingSeasons.includes(
-                                      season.seasonNumber
-                                    )) ||
-                                  isSelectedSeason(season.seasonNumber)
+                                  taken || isSelectedSeason(season.seasonNumber)
                                     ? 'bg-indigo-500'
                                     : 'bg-gray-700'
                                 } absolute mx-auto h-4 w-9 rounded-full transition-colors duration-200 ease-in-out`}
@@ -664,12 +672,7 @@ const TvRequestModal = ({
                               <span
                                 aria-hidden="true"
                                 className={`${
-                                  !!mediaSeason ||
-                                  (!!seasonRequest &&
-                                    !editingSeasons.includes(
-                                      season.seasonNumber
-                                    )) ||
-                                  isSelectedSeason(season.seasonNumber)
+                                  taken || isSelectedSeason(season.seasonNumber)
                                     ? 'translate-x-5'
                                     : 'translate-x-0'
                                 } absolute left-0 inline-block h-5 w-5 rounded-full border border-gray-200 bg-white shadow transition-transform duration-200 ease-in-out group-focus:border-blue-300 group-focus:ring`}

@@ -6,6 +6,7 @@ import {
 } from '@server/constants/media';
 import { getRepository } from '@server/datasource';
 import type { MediaRequestBody } from '@server/interfaces/api/requestInterfaces';
+import { standsInTheWay, takenSeasons } from '@server/lib/joinedRequest';
 import { rememberNoSearch } from '@server/lib/noSearch';
 import notificationManager, { Notification } from '@server/lib/notifications';
 import overrideRules from '@server/lib/overrideRules';
@@ -174,6 +175,9 @@ export class MediaRequest {
         ? await tmdb.getMovie({ movieId: requestBody.mediaId })
         : await tmdb.getTvShow({ tvId: requestBody.mediaId });
 
+    // Levac fork: a title that's on its way can arrive while this runs. Saving it
+    // unchanged would put the old status back.
+    let mediaChanged = true;
     let media = await mediaRepository.findOne({
       where: {
         tmdbId: requestBody.mediaId,
@@ -191,6 +195,7 @@ export class MediaRequest {
         mediaType: requestBody.mediaType,
       });
     } else {
+      const { status, status4k } = media;
       if (media.status === MediaStatus.BLOCKLISTED) {
         logger.warn('Request for media blocked due to being blocklisted', {
           tmdbId: tmdbMedia.id,
@@ -216,6 +221,7 @@ export class MediaRequest {
       ) {
         media.status4k = MediaStatus.PENDING;
       }
+      mediaChanged = media.status !== status || media.status4k !== status4k;
     }
 
     const existing = await requestRepository
@@ -230,24 +236,6 @@ export class MediaRequest {
       .getMany();
 
     if (existing && existing.length > 0) {
-      // If there is an existing movie request that isn't declined, don't allow a new one.
-      if (
-        requestBody.mediaType === MediaType.MOVIE &&
-        existing[0].status !== MediaRequestStatus.DECLINED &&
-        existing[0].status !== MediaRequestStatus.COMPLETED
-      ) {
-        logger.warn('Duplicate request for media blocked', {
-          tmdbId: tmdbMedia.id,
-          mediaType: requestBody.mediaType,
-          is4k: requestBody.is4k,
-          label: 'Media Request',
-        });
-
-        throw new DuplicateMediaRequestError(
-          'Request for this media already exists.'
-        );
-      }
-
       // If an existing auto-request for this media exists from the same user,
       // don't allow a new one.
       const statusKey = requestBody.is4k ? 'status4k' : 'status';
@@ -347,8 +335,39 @@ export class MediaRequest {
       tags = [...new Set([...own.tags, ...(tags ?? [])])];
     }
 
+    // Levac fork: somebody else's request is only in the way when it brings the
+    // title to the same library (joinedRequest.ts). What a watchlist asks for by
+    // itself still stands back for any.
+    const destination = {
+      is4k: requestBody.is4k || false,
+      serverId: requestedServiceId,
+      rootFolder,
+    };
+    const mayJoin = !options.isAutoRequest;
+
     if (requestBody.mediaType === MediaType.MOVIE) {
-      await mediaRepository.save(media);
+      // If there is an existing movie request that isn't declined, don't allow a new one.
+      if (
+        existing.some((r) =>
+          mayJoin
+            ? standsInTheWay(r, requestUser, destination)
+            : r.status !== MediaRequestStatus.DECLINED &&
+              r.status !== MediaRequestStatus.COMPLETED
+        )
+      ) {
+        logger.warn('Duplicate request for media blocked', {
+          tmdbId: tmdbMedia.id,
+          mediaType: requestBody.mediaType,
+          is4k: requestBody.is4k,
+          label: 'Media Request',
+        });
+
+        throw new DuplicateMediaRequestError(
+          'Request for this media already exists.'
+        );
+      }
+
+      if (mediaChanged) await mediaRepository.save(media);
 
       const request = new MediaRequest({
         type: MediaType.MOVIE,
@@ -411,43 +430,18 @@ export class MediaRequest {
         requestedSeasons = requestedSeasons.filter((sn) => sn > 0);
       }
 
-      let existingSeasons: number[] = [];
-
       // We need to check existing requests on this title to make sure we don't double up on seasons that were
-      // already requested. In the case they were, we just throw out any duplicates but still approve the request.
+      // already requested, and seasons that are available/partially available but don't have existing requests.
+      // In the case they were, we just throw out any duplicates but still approve the request.
       // (Unless there are no seasons, in which case we abort)
-      if (media.requests) {
-        existingSeasons = media.requests
-          .filter(
-            (request) =>
-              request.is4k === requestBody.is4k &&
-              request.status !== MediaRequestStatus.DECLINED &&
-              request.status !== MediaRequestStatus.COMPLETED
-          )
-          .reduce((seasons, request) => {
-            const combinedSeasons = request.seasons.map(
-              (season) => season.seasonNumber
-            );
-
-            return [...seasons, ...combinedSeasons];
-          }, [] as number[]);
-      }
-
-      // We should also check seasons that are available/partially available but don't have existing requests
-      if (media.seasons) {
-        existingSeasons = [
-          ...existingSeasons,
-          ...media.seasons
-            .filter(
-              (season) =>
-                season[requestBody.is4k ? 'status4k' : 'status'] !==
-                  MediaStatus.UNKNOWN &&
-                season[requestBody.is4k ? 'status4k' : 'status'] !==
-                  MediaStatus.DELETED
-            )
-            .map((season) => season.seasonNumber),
-        ];
-      }
+      const taken = await takenSeasons(
+        media,
+        media.requests ?? [],
+        requestUser,
+        destination,
+        mayJoin
+      );
+      const existingSeasons = [...taken.held, ...taken.known];
 
       const finalSeasons = requestedSeasons.filter(
         (rs) => !existingSeasons.includes(rs)
@@ -463,7 +457,7 @@ export class MediaRequest {
         throw new QuotaRestrictedError('Series Quota exceeded.');
       }
 
-      await mediaRepository.save(media);
+      if (mediaChanged) await mediaRepository.save(media);
 
       const request = new MediaRequest({
         type: MediaType.TV,
@@ -640,6 +634,11 @@ export class MediaRequest {
   // Levac: not a column. Set while a show request is created with skipSearch, so the auto-approved
   // hand-off to Sonarr in this same save skips the search (see server/lib/noSearch.ts).
   public skipSearch?: boolean;
+
+  // Levac: not a column. Somebody else's request has all of it fetched (see
+  // markJoined in server/lib/joinedRequest.ts).
+  public joined?: boolean;
+  public joinedSeasons?: number[];
 
   constructor(init?: Partial<MediaRequest>) {
     Object.assign(this, init);

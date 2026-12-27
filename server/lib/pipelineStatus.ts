@@ -19,6 +19,7 @@ import type {
   PipelineStatus,
   PipelineStep,
 } from '@server/interfaces/api/pipelineInterfaces';
+import { markJoined } from '@server/lib/joinedRequest';
 import { ownerFromPath, type LibraryAccess } from '@server/lib/libraryAccess';
 import logger from '@server/logger';
 import axios from 'axios';
@@ -48,6 +49,10 @@ export interface PipelineRow {
   steps?: Partial<PipelineStep>[];
   createdAt?: string | null;
   done?: boolean;
+  /** From 1.21.0: somebody else waits for its download, so it can't be cancelled. */
+  cancelHeld?: boolean;
+  /** From 1.21.0: it doesn't have its download fetched itself. */
+  chooseHeld?: boolean;
   declined?: boolean;
   /** The title in the requester's own Plex library, once it's there. */
   ratingKey?: string | null;
@@ -345,6 +350,7 @@ export async function pipelineStatusesFor(
     relations: { requestedBy: true },
     where: { id: In(rows.map((r) => r.id)) },
   });
+  await markJoined(found);
   const byId = new Map(found.map((r) => [r.id, r]));
   const statuses = rows
     .filter((row) => {

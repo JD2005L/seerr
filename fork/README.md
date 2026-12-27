@@ -74,6 +74,37 @@ build), and the `watchtower` container (it only watched Seerr).
   same save) and in the `media_request_nosearch` table for later approvals and
   re-sends. Code: `server/lib/noSearch.ts`, `MediaRequest.request()`,
   `MediaRequestSubscriber.sendToSonarr()`, `seerr-api.yml`.
+- **Several people asking for one title.** What somebody else asked for can be
+  requested too, at any stage: an ordinary request with that person's own
+  permission, quota, approval and library (upstream answers 409, or 202 for a
+  show). There is one download. Radarr or Sonarr get a request only when no
+  other approved request is fetching the same thing; otherwise it is joined
+  to that one (`media_request_joined`, a side table) and the media routing
+  watchdog copies the title into every asker's library when it lands. That is
+  worked out under the title's lock when a request is handed over, so two at
+  once are still one download. When the request that carries it is taken back,
+  the next joined one takes over; the last one out ends it. The same when the
+  hand-off to Radarr or Sonarr fails, or the account is deleted. Taking over
+  asks Radarr or Sonarr whether it still has the title and hands it off again
+  when it doesn't. The request lists a manager gets (and so the pipeline) say
+  who carries what: `joined` and `joinedSeasons`. A pending request
+  carries nothing, so joining never approves somebody else's. Shows go by the
+  season: the overlap is shared, the rest is requested, and Sonarr searches
+  the new seasons only. A request for single episodes stays that
+  (`media_request_episode` tells the watchdog which). It takes a library of
+  one's own on the default server: 4K, people without one, two people with the
+  same library, and watchlist auto-requests keep upstream's behaviour. Title
+  pages carry `mediaInfo.joinable` and `joinableSeasons` for the buttons.
+  Needs the watchdog of mcp-tools `feat/shared-requests` first, and Media
+  Pipeline 1.21.0 for the progress and cancelling. That pipeline clears a title
+  with `DELETE /media/{id}?unused=true`, which is refused (409) while anybody
+  has a request for it. `POST /request` answers without other people's
+  requests. While the pipeline's `GIVE_DOWNLOADS` is off, a download somebody
+  else waits for can't be cancelled by the one who has it (its `cancelHeld`
+  takes the button away). An admin's Delete Request
+  on the website doesn't touch the seedbox; Cancel does. Code:
+  `server/lib/joinedRequest.ts`, `MediaRequest.request()`,
+  `MediaRequestSubscriber`, `server/routes/request.ts`.
 - **New people set up automatically.** On startup, every 15 minutes and
   after a Plex sign-in creates or links a user, Seerr enables every
   per-person Plex library, and for each Plex user with no override rule finds

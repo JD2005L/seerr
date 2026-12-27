@@ -292,6 +292,20 @@ const RequestButton = ({
       svg: <ArrowDownTrayIcon />,
     });
   } else if (
+    // Levac fork: on its way for somebody else, so it can be for them too
+    mediaType === 'movie' &&
+    media?.joinable
+  ) {
+    buttons.push({
+      id: 'request-too',
+      text: intl.formatMessage(globalMessages.request),
+      action: () => {
+        setEditRequest(false);
+        setShowRequestModal(true);
+      },
+      svg: <ArrowDownTrayIcon />,
+    });
+  } else if (
     mediaType === 'tv' &&
     (!activeRequest || activeRequest.requestedBy.id !== user?.id) &&
     hasPermission([Permission.REQUEST, Permission.REQUEST_TV], {
@@ -303,7 +317,13 @@ const RequestButton = ({
   ) {
     buttons.push({
       id: 'request-more',
-      text: intl.formatMessage(messages.requestmore),
+      text: intl.formatMessage(
+        // Levac fork: more than what others asked for is still their first
+        media.joinable &&
+          !media.requests.some((r) => r.requestedBy.id === user?.id)
+          ? globalMessages.request
+          : messages.requestmore
+      ),
       action: () => {
         setEditRequest(false);
         setShowRequestModal(true);

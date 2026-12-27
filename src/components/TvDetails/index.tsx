@@ -333,7 +333,10 @@ const TvDetails = ({ tv }: TvDetailsProps) => {
       )
       .map((season) => season.seasonNumber);
 
-    return [...requestedSeasons, ...availableSeasons];
+    return [...requestedSeasons, ...availableSeasons].filter(
+      // Levac fork: asked for by somebody else only
+      (season) => is4k || !data.mediaInfo?.joinableSeasons?.includes(season)
+    );
   };
 
   // Mirrors the season list the request modal offers, so the two agree.

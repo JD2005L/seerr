@@ -219,6 +219,7 @@ const CollectionDetails = ({ collection }: CollectionDetailsProps) => {
     data.parts.filter(
       (part) =>
         !part.mediaInfo ||
+        part.mediaInfo.joinable || // Levac fork: asked for by somebody else only
         part.mediaInfo.status === MediaStatus.DELETED ||
         part.mediaInfo.status === MediaStatus.UNKNOWN
     ).length > 0;

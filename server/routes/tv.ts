@@ -7,6 +7,7 @@ import { MediaType } from '@server/constants/media';
 import { getRepository } from '@server/datasource';
 import Media from '@server/entity/Media';
 import { Watchlist } from '@server/entity/Watchlist';
+import { joinableFor } from '@server/lib/joinedRequest'; // Levac fork
 import logger from '@server/logger';
 import { mapTvResult } from '@server/models/Search';
 import { mapSeasonWithEpisodes, mapTvDetails } from '@server/models/Tv';
@@ -42,7 +43,16 @@ tvRoutes.get('/:id', async (req, res, next) => {
       },
     });
 
-    const data = mapTvDetails(tv, media?.filter(req.user), onUserWatchlist);
+    const data = mapTvDetails(
+      tv,
+      media &&
+        ({
+          ...media.filter(req.user),
+          // Levac fork
+          ...(req.user && (await joinableFor(media, req.user))),
+        } as Media),
+      onUserWatchlist
+    );
 
     // TMDB issue where it doesnt fallback to English when no overview is available in requested locale.
     if (!data.overview) {

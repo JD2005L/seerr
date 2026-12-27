@@ -35,6 +35,8 @@ const messages = defineMessages('components.RequestModal', {
   requestApproved: 'Request for <strong>{title}</strong> approved!',
   requesterror: 'Something went wrong while submitting the request.',
   pendingapproval: 'Your request is pending approval.',
+  joinsMovie:
+    'This one is already on its way. It goes into your library too when it arrives.',
 });
 
 interface RequestModalProps extends React.HTMLAttributes<HTMLDivElement> {
@@ -343,6 +345,11 @@ const MovieRequestModal = ({
       okButtonType={'primary'}
       backdrop={`https://image.tmdb.org/t/p/w1920_and_h800_multi_faces/${data?.backdropPath}`}
     >
+      {!is4k && data?.mediaInfo?.joinable && (
+        <div className="mt-6">
+          <Alert title={intl.formatMessage(messages.joinsMovie)} type="info" />
+        </div>
+      )}
       {hasAutoApprove && !quota?.movie.restricted && (
         <div className="mt-6">
           <Alert

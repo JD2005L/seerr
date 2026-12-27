@@ -94,6 +94,7 @@ const CollectionRequestModal = ({
       .filter(
         (part) =>
           part.mediaInfo &&
+          !(part.mediaInfo.joinable && !is4k) && // Levac fork
           (part.mediaInfo[is4k ? 'status4k' : 'status'] ===
             MediaStatus.AVAILABLE ||
             part.mediaInfo[is4k ? 'status4k' : 'status'] ===
@@ -370,6 +371,7 @@ const CollectionRequestModal = ({
                       const partRequest = getPartRequest(part.id);
                       const partMedia =
                         part.mediaInfo &&
+                        !(part.mediaInfo.joinable && !is4k) && // Levac fork
                         part.mediaInfo[is4k ? 'status4k' : 'status'] !==
                           MediaStatus.UNKNOWN &&
                         part.mediaInfo[is4k ? 'status4k' : 'status'] !==

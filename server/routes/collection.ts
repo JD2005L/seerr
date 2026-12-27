@@ -1,6 +1,7 @@
 import TheMovieDb from '@server/api/themoviedb';
-import { MediaType } from '@server/constants/media';
+import { MediaStatus, MediaType } from '@server/constants/media';
 import Media from '@server/entity/Media';
+import { joinableFor } from '@server/lib/joinedRequest'; // Levac fork
 import logger from '@server/logger';
 import { mapCollection } from '@server/models/Collection';
 import { Router } from 'express';
@@ -24,6 +25,18 @@ collectionRoutes.get<{ id: string }>('/:id', async (req, res, next) => {
       })),
       { includeActiveRequest: true }
     );
+
+    // Levac fork: what others asked for that this person can ask for too
+    if (req.user) {
+      for (const part of media) {
+        if (
+          ![MediaStatus.PENDING, MediaStatus.PROCESSING].includes(part.status)
+        )
+          continue;
+        const full = await Media.getMedia(part.tmdbId, part.mediaType);
+        if (full) Object.assign(part, await joinableFor(full, req.user));
+      }
+    }
 
     return res.status(200).json(mapCollection(collection, media));
   } catch (e) {

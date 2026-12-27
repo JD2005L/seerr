@@ -2,9 +2,14 @@ import RadarrAPI from '@server/api/servarr/radarr';
 import SonarrAPI from '@server/api/servarr/sonarr';
 import TautulliAPI from '@server/api/tautulli';
 import TheMovieDb from '@server/api/themoviedb';
-import { MediaStatus, MediaType } from '@server/constants/media';
+import {
+  MediaRequestStatus,
+  MediaStatus,
+  MediaType,
+} from '@server/constants/media';
 import { getRepository } from '@server/datasource';
 import Media from '@server/entity/Media';
+import { MediaRequest } from '@server/entity/MediaRequest';
 import Season from '@server/entity/Season';
 import { User } from '@server/entity/User';
 import type {
@@ -16,6 +21,7 @@ import { Permission } from '@server/lib/permissions';
 import { getSettings } from '@server/lib/settings';
 import logger from '@server/logger';
 import { isAuthenticated } from '@server/middleware/auth';
+import { mediaKey, mediaLock } from '@server/utils/requestLock';
 import { Router } from 'express';
 import type { FindOneOptions } from 'typeorm';
 import { EntityNotFoundError, In, IsNull, Not } from 'typeorm';
@@ -200,13 +206,36 @@ mediaRoutes.delete(
       const media = await mediaRepository.findOneOrFail({
         where: { id: Number(req.params.id) },
       });
+      const remove = async () => {
+        // Levac: a title takes everybody's requests with it. With the title
+        // locked, nobody can ask between this look and that.
+        if (
+          String(req.query.unused) === 'true' &&
+          (await getRepository(MediaRequest).existsBy({
+            media: { id: media.id },
+            status: Not(MediaRequestStatus.DECLINED),
+          }))
+        )
+          return false;
+        if (media.status === MediaStatus.BLOCKLISTED) {
+          media.resetServiceData();
+          await mediaRepository.save(media);
+        } else {
+          await mediaRepository.remove(media);
+        }
+        return true;
+      };
 
-      if (media.status === MediaStatus.BLOCKLISTED) {
-        media.resetServiceData();
-        await mediaRepository.save(media);
-      } else {
-        await mediaRepository.remove(media);
-      }
+      if (
+        !(await mediaLock.dispatch(
+          mediaKey(media.mediaType, media.tmdbId),
+          remove
+        ))
+      )
+        return next({
+          status: 409,
+          message: 'Somebody has asked for this title.',
+        });
 
       return res.status(204).send();
     } catch (e) {

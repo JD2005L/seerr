@@ -17,10 +17,12 @@ import type {
   UserResultsResponse,
   UserWatchDataResponse,
 } from '@server/interfaces/api/userInterfaces';
+import { forgetJoined } from '@server/lib/joinedRequest'; // Levac fork
 import { Permission, hasPermission } from '@server/lib/permissions';
 import { getSettings } from '@server/lib/settings';
 import logger from '@server/logger';
 import { isAuthenticated } from '@server/middleware/auth';
+import { MediaRequestSubscriber } from '@server/subscriber/MediaRequestSubscriber'; // Levac fork
 import { getHostname } from '@server/utils/getHostname';
 import { normalizeJellyfinGuid } from '@server/utils/jellyfin';
 import { isOwnProfileOrAdmin } from '@server/utils/profileMiddleware';
@@ -647,6 +649,7 @@ router.delete<{ id: string }>(
       }
 
       const requestRepository = getRepository(MediaRequest);
+      const theirs = user.requests.map((r) => r.id); // Levac: removing clears them
 
       /**
        * Requests are usually deleted through a cascade constraint. Those however, do
@@ -663,6 +666,14 @@ router.delete<{ id: string }>(
          */
         chunk: user.requests.length / 1000,
       });
+
+      // Levac: whoever joined a download of theirs still gets it.
+      const titles = new Map(
+        user.requests.map((r) => [`${r.media.id}:${r.is4k}`, r])
+      );
+      for (const id of theirs) await forgetJoined(id);
+      for (const { media, is4k } of titles.values())
+        await new MediaRequestSubscriber().handOver(media, is4k);
 
       await userRepository.delete(user.id);
       return res.status(200).json(user.filter());

@@ -1320,6 +1320,16 @@ components:
           readOnly: true
           items:
             $ref: '#/components/schemas/MediaRequest'
+        joinable:
+          type: boolean
+          readOnly: true
+          description: (Levac fork) Only on the details routes. Somebody else asked for it and the caller can ask too, for their own library. True for a show when `joinableSeasons` isn't empty.
+        joinableSeasons:
+          type: array
+          readOnly: true
+          description: (Levac fork) Only on the details routes. The seasons that goes for; empty for a movie.
+          items:
+            type: number
         createdAt:
           type: string
           example: '2020-09-12T10:00:27.000Z'
@@ -8179,9 +8189,16 @@ paths:
           example: '1'
           schema:
             type: string
+        - in: query
+          name: unused
+          description: Only when nobody has a request for it that was not declined
+          schema:
+            type: boolean
       responses:
         '204':
           description: Succesfully removed media item
+        '409':
+          description: Somebody has asked for it (with `unused`)
   /media/{mediaId}/file:
     delete:
       summary: Delete media file

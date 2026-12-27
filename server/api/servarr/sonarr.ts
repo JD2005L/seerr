@@ -102,6 +102,8 @@ export interface AddSeriesOptions {
   monitored?: boolean;
   monitorNewItems?: SonarrSeries['monitorNewItems'];
   searchNow?: boolean;
+  /** Levac: for a show Sonarr already has, search [seasons] and not all of it. */
+  searchSeasonsOnly?: boolean;
 }
 
 export interface LanguageProfile {
@@ -263,7 +265,10 @@ class SonarrAPI extends ServarrBase<{
             });
           }
 
-          if (options.searchNow) {
+          if (options.searchNow && options.searchSeasonsOnly) {
+            for (const season of options.seasons)
+              this.searchSeason(newSeriesResponse.data.id, season);
+          } else if (options.searchNow) {
             this.searchSeries(newSeriesResponse.data.id);
           }
 
@@ -368,6 +373,25 @@ class SonarrAPI extends ServarrBase<{
           label: 'Sonarr API',
           errorMessage: e.message,
           seriesId,
+        }
+      );
+    }
+  }
+
+  private async searchSeason(
+    seriesId: number,
+    seasonNumber: number
+  ): Promise<void> {
+    try {
+      await this.runCommand('SeasonSearch', { seriesId, seasonNumber });
+    } catch (e) {
+      logger.error(
+        'Something went wrong while executing Sonarr season search.',
+        {
+          label: 'Sonarr API',
+          errorMessage: e.message,
+          seriesId,
+          seasonNumber,
         }
       );
     }

@@ -34,6 +34,11 @@ import {
   requestFanoutHelp,
   resolveOwner,
 } from '@server/lib/fanout';
+import {
+  forgetJoined,
+  markJoined,
+  takenSeasons,
+} from '@server/lib/joinedRequest'; // Levac fork
 import { libraryAccess, requestOwnerPatterns } from '@server/lib/libraryAccess';
 import {
   keepOwnDestination,
@@ -46,6 +51,7 @@ import { getSettings } from '@server/lib/settings';
 import { maySeeTitle, toggleLibrary } from '@server/lib/titleLibraries'; // Levac fork
 import logger from '@server/logger';
 import { isAuthenticated } from '@server/middleware/auth';
+import { MediaRequestSubscriber } from '@server/subscriber/MediaRequestSubscriber'; // Levac fork
 import requestLock, {
   mediaKey,
   mediaLock,
@@ -53,9 +59,26 @@ import requestLock, {
   userKey,
 } from '@server/utils/requestLock';
 import { Router } from 'express';
+import { omit } from 'lodash';
 import { Brackets } from 'typeorm';
 
 const requestRoutes = Router();
+
+/**
+ * Levac fork: a new request as its maker may see it. Upstream answers with the
+ * title and everybody's requests for it, their users' permissions included.
+ */
+function asAnswer(request: MediaRequest, user: User) {
+  return {
+    ...request,
+    media: omit(request.media.filter(user), ['requests', 'watchlists']),
+    requestedBy:
+      request.requestedBy?.id === user.id
+        ? request.requestedBy
+        : request.requestedBy?.filter(),
+    modifiedBy: request.modifiedBy?.filter(),
+  };
+}
 
 const fanoutFailure = (
   error: unknown,
@@ -375,6 +398,10 @@ requestRoutes.get<Record<string, unknown>, RequestResultsResponse>(
         .skip(skip)
         .getManyAndCount();
 
+      // Levac: whose download it is, for the Media Pipeline (and managers).
+      if (req.user?.hasPermission(Permission.MANAGE_REQUESTS))
+        await markJoined(requests);
+
       const settings = getSettings();
 
       // get all quality profiles for every configured sonarr server
@@ -515,7 +542,9 @@ requestRoutes.post<never, MediaRequest, MediaRequestBody>(
         req.user
       );
 
-      return res.status(201).json(request);
+      return res
+        .status(201)
+        .json(asAnswer(request, req.user) as unknown as MediaRequest);
     } catch (error) {
       if (!(error instanceof Error)) {
         return;
@@ -651,6 +680,8 @@ requestRoutes.get('/:requestId', async (req, res, next) => {
         message: 'You do not have permission to view this request.',
       });
     }
+    if (req.user?.hasPermission(Permission.MANAGE_REQUESTS))
+      await markJoined([request]); // Levac
 
     return res.status(200).json(request);
   } catch (e) {
@@ -789,39 +820,22 @@ requestRoutes.put<{ requestId: string }>(
                   relations: { requests: true },
                 });
 
-                // Get all requested seasons that are not part of this request we are editing
-                const existingSeasons = media.requests
-                  .filter(
-                    (r) =>
-                      r.is4k === request.is4k &&
-                      r.id !== request.id &&
-                      r.status !== MediaRequestStatus.DECLINED &&
-                      r.status !== MediaRequestStatus.COMPLETED
-                  )
-                  .reduce((seasons, r) => {
-                    const combinedSeasons = r.seasons.map(
-                      (season) => season.seasonNumber
-                    );
-
-                    return [...seasons, ...combinedSeasons];
-                  }, [] as number[]);
-
                 const currentSeasons = request.seasons.map(
                   (s) => s.seasonNumber
                 );
 
-                // Seasons the media already covers cannot be requested again, while
-                // the ones this request holds stay on it
-                const coveredSeasons = (media.seasons ?? [])
-                  .filter(
-                    (season) =>
-                      season[request.is4k ? 'status4k' : 'status'] !==
-                        MediaStatus.UNKNOWN &&
-                      season[request.is4k ? 'status4k' : 'status'] !==
-                        MediaStatus.DELETED
-                  )
-                  .map((season) => season.seasonNumber)
-                  .filter((sn) => !currentSeasons.includes(sn));
+                // Seasons other requests hold, and seasons the media already covers,
+                // cannot be requested again, while the ones this request holds stay on it
+                const taken = await takenSeasons(
+                  media,
+                  media.requests.filter((r) => r.id !== request.id),
+                  requestUser,
+                  request
+                );
+                const existingSeasons = taken.held;
+                const coveredSeasons = taken.known.filter(
+                  (sn) => !currentSeasons.includes(sn)
+                );
 
                 const filteredSeasons = requestedSeasons.filter(
                   (rs) => !existingSeasons.includes(rs)
@@ -937,7 +951,16 @@ requestRoutes.delete('/:requestId', async (req, res, next) => {
         });
       }
 
-      await requestRepository.remove(request);
+      const { media, is4k } = request;
+      // Nobody joins it any more once it is gone; whoever had takes over.
+      await mediaLock.dispatch(
+        mediaKey(media.mediaType, media.tmdbId),
+        async () => {
+          await requestRepository.remove(request);
+          await forgetJoined(requestId);
+        }
+      );
+      await new MediaRequestSubscriber().handOver(media, is4k);
 
       return res.status(204).send();
     });
@@ -976,7 +999,10 @@ requestRoutes.post<{
         // this also triggers updating the parent media's status & sending to *arr
         request.status = MediaRequestStatus.APPROVED;
         request.modifiedBy = req.user;
-        await requestRepository.save(request);
+        await mediaLock.dispatch(
+          mediaKey(request.type, request.media.tmdbId),
+          () => requestRepository.save(request)
+        );
 
         return res.status(200).json(request);
       });
@@ -1032,7 +1058,11 @@ requestRoutes.post<{
 
         request.status = newStatus;
         request.modifiedBy = req.user;
-        await requestRepository.save(request);
+        // Two people's requests for one title approved at once are one download
+        await mediaLock.dispatch(
+          mediaKey(request.type, request.media.tmdbId),
+          () => requestRepository.save(request)
+        );
 
         return res.status(200).json(request);
       });

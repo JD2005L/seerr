@@ -9,7 +9,11 @@ import {
   type FanoutHelpNote,
   type FanoutHelpStatus,
 } from '@server/constants/fanout';
-import { MediaStatus, MediaType } from '@server/constants/media';
+import {
+  MediaRequestStatus,
+  MediaStatus,
+  MediaType,
+} from '@server/constants/media';
 import datasource, { getRepository } from '@server/datasource';
 import Media from '@server/entity/Media';
 import OverrideRule from '@server/entity/OverrideRule';
@@ -214,13 +218,19 @@ function isoTime(value: unknown): string | null {
 
 // How long an unfinished add or remove has been waiting since it was asked for.
 export function waitingSeconds(
-  row: Pick<FanoutRow, 'status' | 'requestedAt' | 'createdAt'> | undefined,
+  row:
+    | (Pick<FanoutRow, 'status' | 'requestedAt' | 'createdAt'> &
+        Partial<Pick<FanoutRow, 'lastError'>>)
+    | undefined,
   now = Date.now()
 ): number | null {
   if (
     !row ||
     !['pending', 'queued', 'remove_pending'].includes(row.status ?? '')
   )
+    return null;
+  // A request's copy waits for the download, which its tracker follows.
+  if (!row.requestedAt && NOT_HERE_YET.includes(row.lastError ?? ''))
     return null;
   const since = fanoutTime(row.requestedAt) ?? fanoutTime(row.createdAt);
   return since === null ? null : Math.max(0, Math.round((now - since) / 1000));
@@ -242,6 +252,22 @@ async function context(
   };
 }
 
+// The worker records a copy for every request. Until a person touches that row,
+// it only stands while the request does: an unfinished one of a request that was
+// taken back, declined or not approved yet is nothing anybody is waiting for.
+// The worker goes by the same rule.
+const LEFT_BEHIND = `status in ('pending', 'queued', 'error') and requestedAt is null
+      and requestId > 0 and requestId < 100000000 and not exists
+      (select 1 from media_request r where r.id = media_fanout_intent.requestId
+        and r.status in (${MediaRequestStatus.APPROVED}, ${MediaRequestStatus.COMPLETED}))`;
+
+/** What the worker writes while there is no file to copy yet. */
+const NOT_HERE_YET = [
+  'movie_file_not_available_yet',
+  'episode_files_not_available_yet',
+  'app_item_not_found',
+];
+
 async function rowsFor(
   type: MediaType,
   ids: { tmdbId: number | null; tvdbId: number | null },
@@ -252,7 +278,8 @@ async function rowsFor(
       desiredState as "desiredState", source, requestedAt as "requestedAt",
       createdAt as "createdAt", updatedAt as "updatedAt" from media_fanout_intent
     where mediaType = ? and ((? is not null and tmdbId = ?) or (? is not null and tvdbId = ?))
-    ${owner ? 'and owner = ?' : ''} order by updatedAt asc, id asc`,
+    ${owner ? 'and owner = ?' : ''}
+    and not (${LEFT_BEHIND}) order by updatedAt asc, id asc`,
     [
       type,
       ids.tmdbId,
