@@ -7235,7 +7235,7 @@ paths:
           description: The pipeline could not be reached, or its data could not be read
     post:
       summary: Delete one library's copy of a title
-      description: Own library, or any with MANAGE_REQUESTS. The last copy needs MANAGE_REQUESTS.
+      description: Own library, or any with MANAGE_REQUESTS. The last copy needs MANAGE_REQUESTS, or to be in the caller's own library with levac-deletes.json naming them.
       tags: [request]
       parameters:
         - in: path

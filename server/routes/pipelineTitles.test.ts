@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
-import { beforeEach, describe, it } from 'node:test';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { after, before, beforeEach, describe, it } from 'node:test';
 
 import TheMovieDb from '@server/api/themoviedb';
 import type { TmdbTvDetails } from '@server/api/themoviedb/interfaces';
@@ -12,6 +15,7 @@ import datasource, { getRepository } from '@server/datasource';
 import type Media from '@server/entity/Media';
 import { MediaRequest } from '@server/entity/MediaRequest';
 import { User } from '@server/entity/User';
+import { levacDeletes } from '@server/lib/levacDeletes';
 import { librarySources } from '@server/lib/libraryAccess';
 import { rememberNoSearch } from '@server/lib/noSearch';
 import { Permission } from '@server/lib/permissions';
@@ -773,6 +777,172 @@ describe('deleting', () => {
   it("isn't there without a control key", async () => {
     pipelineSources.config = () => ({ url: fake.url, key: READ_KEY });
     assert.equal((await post(people.jo, DELETE, { whole: true })).status, 404);
+  });
+});
+
+describe('deleting the last copy in your own library', () => {
+  const usual = levacDeletes.file;
+  let dir: string;
+  before(async () => {
+    dir = await mkdtemp(path.join(tmpdir(), 'levac-deletes-'));
+  });
+  after(async () => {
+    levacDeletes.file = usual;
+    await rm(dir, { recursive: true, force: true });
+  });
+  beforeEach(async () => {
+    levacDeletes.file = path.join(dir, 'levac-deletes.json');
+    await list('{"ownLastCopy": ["Sam"]}');
+    fake.on(`POST /api/title/tv/${SHOW}/delete`, ({ body }) => [
+      202,
+      { state: 'deleting', ...(body as object) },
+    ]);
+  });
+  const list = (text: string) => writeFile(levacDeletes.file, text);
+  const deleted = () => fake.sent(`POST /api/title/tv/${SHOW}/delete`);
+
+  /** Presses Delete the way the listing says to; both must give the same answer. */
+  async function agree(who: User, owner: string, allowed: boolean) {
+    const line = (await libs(who))[owner];
+    assert.equal(!!line?.canDelete, allowed, `${who.username}: ${owner}`);
+    fake.calls = [];
+    const own = who.username === owner;
+    const res = await post(who, DELETE, {
+      whole: line?.lastCopy ?? true,
+      ...(own ? {} : { owner }),
+    });
+    assert.equal(res.status === 202, allowed, res.text);
+    assert.deepEqual(
+      deleted(),
+      allowed ? [{ owner, whole: line.lastCopy }] : []
+    );
+    return res;
+  }
+
+  it('is for the owners the list names', async () => {
+    held(['sam']);
+    assert.equal((await libs(people.sam)).sam.lastCopy, true);
+    await agree(people.sam, 'sam', true);
+    // Naming themselves is the same.
+    fake.calls = [];
+    const res = await post(people.sam, DELETE, { whole: true, owner: 'Sam' });
+    assert.equal(res.status, 202, res.text);
+    assert.deepEqual(deleted(), [{ owner: 'sam', whole: true }]);
+    // Not when others have it: then only their own copy goes.
+    held(['sam', 'jo']);
+    await agree(people.sam, 'sam', true);
+    assert.deepEqual(deleted(), [{ owner: 'sam', whole: false }]);
+  });
+
+  it('refuses the owners it does not name', async () => {
+    held(['robin']);
+    const res = await agree(people.robin, 'robin', false);
+    assert.equal(res.status, 403);
+    assert.match(res.body.message, /only copy/);
+  });
+
+  it('refuses unless they were told that the files go', async () => {
+    held(['sam']);
+    const res = await post(people.sam, DELETE, { whole: false });
+    assert.equal(res.status, 409);
+    assert.match(res.body.message, /Nothing was deleted/);
+    // Left out, the request itself is wrong.
+    assert.equal((await post(people.sam, DELETE, {})).status, 400);
+    // Told that they would, but somebody else has it by now.
+    held(['sam', 'jo']);
+    assert.equal((await post(people.sam, DELETE, { whole: true })).status, 409);
+    assert.deepEqual(deleted(), []);
+  });
+
+  it("gives nothing on anybody else's library", async () => {
+    await list('{"ownLastCopy": ["sam", "robin", "jo"]}');
+    // Robin's library can see Sam's; both are named, and so is Jo.
+    held(['sam']);
+    assert.equal((await agree(people.robin, 'sam', false)).status, 403);
+    for (const whole of [true, false]) {
+      // Without naming a library it's their own, which doesn't have it.
+      const res = await post(people.robin, DELETE, { whole });
+      assert.equal(res.status, 409);
+      assert.match(res.body.message, /isn't in that library/);
+      assert.deepEqual(fake.did(), []);
+    }
+    held(['jo']);
+    assert.equal((await agree(people.sam, 'jo', false)).status, 403);
+    held(['sam', 'jo']);
+    assert.equal((await agree(people.robin, 'sam', false)).status, 403);
+  });
+
+  it('means nobody without a list, or with a broken one', async () => {
+    held(['sam']);
+    for (const text of [
+      '',
+      '{"ownLastCopy": ["sam"]',
+      'null',
+      '["sam"]',
+      '{}',
+      '{"ownLastCopy": "sam"}',
+      '{"ownLastCopy": {"sam": true}}',
+      '{"ownLastCopy": ["sam", 7]}',
+      '{"ownLastCopy": []}',
+      '{"ownLastCopy": ["", "*", "samantha"]}',
+    ]) {
+      await list(text);
+      assert.equal((await agree(people.sam, 'sam', false)).status, 403, text);
+    }
+    await rm(levacDeletes.file);
+    assert.equal((await agree(people.sam, 'sam', false)).status, 403);
+    // A folder in its place can't be read.
+    levacDeletes.file = dir;
+    assert.equal((await agree(people.sam, 'sam', false)).status, 403);
+  });
+
+  it('counts an edit at once', async () => {
+    held(['sam']);
+    await list('{"ownLastCopy": []}');
+    await agree(people.sam, 'sam', false);
+    await list('{"ownLastCopy": [" SAM "]}');
+    await agree(people.sam, 'sam', true);
+    await list('{"ownLastCopy": []}');
+    await agree(people.sam, 'sam', false);
+  });
+
+  it('changes nothing for managers', async () => {
+    for (const text of ['{"ownLastCopy": ["sam"]}', '{}']) {
+      await list(text);
+      held(['sam']);
+      await agree(people.jo, 'sam', true);
+      held(['jo']);
+      await agree(people.jo, 'jo', true);
+      held(['sam', 'robin']);
+      await agree(people.jo, 'robin', true);
+    }
+  });
+
+  it('waits while the title is moving', async () => {
+    // Robin's copy is being made from this one, or is on its way out.
+    for (const [has, state] of [
+      [['sam'], 'adding'],
+      [['sam', 'robin'], 'removing'],
+    ] as const) {
+      held([...has], { robin: { state } });
+      const res = await agree(people.sam, 'sam', false);
+      assert.equal(res.status, 409, state);
+      assert.match(res.body.message, /nothing was deleted/);
+    }
+    held(['sam']);
+    fake.on(`GET /api/title/tv/${SHOW}/delete`, [
+      200,
+      { state: 'deleting', whole: false, owner: 'robin' },
+    ]);
+    assert.equal((await agree(people.sam, 'sam', false)).status, 409);
+  });
+
+  it('still never takes the last copy out', async () => {
+    held(['sam'], { sam: { canRemove: true } });
+    assert.equal((await libs(people.sam)).sam.canRemove, false);
+    const res = await post(people.sam, LIBRARIES, { want: 'remove' });
+    assert.match(res.body.results[0].error, /only copy.*Delete it instead/);
+    assert.deepEqual(fake.did(), []);
   });
 });
 

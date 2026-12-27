@@ -201,7 +201,8 @@ build), and the `watchtower` container (it only watched Seerr).
 | Ask for seasons or episodes | the same permission, quota and approval as the Request button |
 | Track / Stop tracking | a request manager, or the owner of the library the show is in |
 | Copy in, take out | their own library; any library for a request manager. Never the last copy |
-| Delete the last copy | a request manager |
+| Delete a copy others have too | the library's owner or a request manager |
+| Delete the last copy, files and all | a request manager; the library's own owner if `levac-deletes.json` names them |
 | See how a delete is going | the library's owner or a request manager |
 | Download the Levac TV app | anyone signed in |
 
@@ -218,6 +219,13 @@ build), and the `watchtower` container (it only watched Seerr).
   through Delete, which also refuses when the answer changed since the person
   confirmed. The pipeline is sent what they were told (`whole`) and checks it
   once more.
+- `levac-deletes.json` in the config directory, `{"ownLastCopy": ["sam"]}`,
+  names the library owners who may delete the last copy in their own library,
+  which deletes the files for good. Upper or lower case doesn't matter. No file,
+  or one that can't be read or isn't that shape, means nobody. An edit counts
+  at once, without a restart. It gives nothing on anybody else's library, and
+  taking out still leaves the last copy. Code: `server/lib/levacDeletes.ts`, and
+  `mayDelete` in `titleLibraries.ts` for both the button and the delete itself.
 - `POST /request/fanout` holds everybody but request managers to the same rule.
   Managers pass because the pipeline calls it with the admin key while it takes
   out or deletes a copy itself.
