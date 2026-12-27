@@ -13,12 +13,17 @@ import OverrideRule from '@server/entity/OverrideRule';
 import Season from '@server/entity/Season';
 import type { User } from '@server/entity/User';
 import { ensureFanoutTable, libraryLedger } from '@server/lib/fanout';
-import { joinableFor, joinedAmong } from '@server/lib/joinedRequest';
+import {
+  joinableFor,
+  joinedAmong,
+  markJoined,
+} from '@server/lib/joinedRequest';
 import {
   librarySources,
   resetLibraryAccessCache,
 } from '@server/lib/libraryAccess';
 import { Permission } from '@server/lib/permissions';
+import { requestActions } from '@server/lib/pipelineControl';
 import {
   getSettings,
   type RadarrSettings,
@@ -556,6 +561,32 @@ describe('what the details say can be asked for', () => {
     await askShow(robin, [2]);
     assert.deepEqual((await says(robin)).joinableSeasons, [1]);
     assert.deepEqual((await says(sam)).joinableSeasons, []);
+  });
+});
+
+describe('the buttons on a joined request', () => {
+  it('leaves at any stage, and does not pick the download', async () => {
+    const a = await askMovie(sam);
+    await handedOff();
+    const b = await askMovie(robin);
+    await handedOff();
+    const all = await getRepository(MediaRequest).find();
+    await markJoined(all);
+    const buttons = (user: User, id: number, stage: string) =>
+      requestActions(
+        user,
+        all.find((r) => r.id === id) as MediaRequest,
+        { stage } as Parameters<typeof requestActions>[2],
+        new Set(['cancel', 'grab', 'releases'])
+      );
+    assert.equal(buttons(robin, b.body.id, 'downloading').cancel, true);
+    assert.equal(buttons(robin, b.body.id, 'transferring').cancel, true);
+    assert.equal(
+      buttons(robin, b.body.id, 'downloading').chooseDownload,
+      false
+    );
+    assert.equal(buttons(sam, a.body.id, 'transferring').cancel, false);
+    assert.equal(buttons(sam, b.body.id, 'downloading').cancel, false);
   });
 });
 

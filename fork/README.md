@@ -74,6 +74,28 @@ build), and the `watchtower` container (it only watched Seerr).
   same save) and in the `media_request_nosearch` table for later approvals and
   re-sends. Code: `server/lib/noSearch.ts`, `MediaRequest.request()`,
   `MediaRequestSubscriber.sendToSonarr()`, `seerr-api.yml`.
+- **Several people asking for one title.** What somebody else asked for can be
+  requested too, at any stage: an ordinary request with that person's own
+  permission, quota, approval and library (upstream answers 409, or 202 for a
+  show). There is one download. Radarr or Sonarr get a request only when no
+  other approved request is fetching the same thing; otherwise it is joined
+  to that one (`media_request_joined`, a side table) and the media routing
+  watchdog copies the title into every asker's library when it lands. That is
+  worked out under the title's lock when a request is handed over, so two at
+  once are still one download. When the request that carries it is taken back,
+  the next joined one takes over; the last one out ends it. A pending request
+  carries nothing, so joining never approves somebody else's. Shows go by the
+  season: the overlap is shared, the rest is requested, and Sonarr searches
+  the new seasons only. A request for single episodes stays that
+  (`media_request_episode` tells the watchdog which). It takes a library of
+  one's own on the default server: 4K, people without one, two people with the
+  same library, and watchlist auto-requests keep upstream's behaviour. Title
+  pages carry `mediaInfo.joinable` and `joinableSeasons` for the buttons.
+  Needs the watchdog of mcp-tools `feat/shared-requests` first, and Media
+  Pipeline 1.21.0 for the progress and cancelling. An admin's Delete Request
+  on the website doesn't touch the seedbox; Cancel does. Code:
+  `server/lib/joinedRequest.ts`, `MediaRequest.request()`,
+  `MediaRequestSubscriber`, `server/routes/request.ts`.
 - **New people set up automatically.** On startup, every 15 minutes and
   after a Plex sign-in creates or links a user, Seerr enables every
   per-person Plex library, and for each Plex user with no override rule finds

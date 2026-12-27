@@ -1065,6 +1065,14 @@ describe('episodes', () => {
         requestIds: [made.id],
       },
     ]);
+    // For the copy worker: this one episode, not the season.
+    assert.deepEqual(
+      await datasource.query(
+        'select season, episode from media_request_episode where requestId = ?',
+        [made.id]
+      ),
+      [{ season: 1, episode: 2 }]
+    );
   });
 
   it("adds to a request that's already approved without a new one", async () => {

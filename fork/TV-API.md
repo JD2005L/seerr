@@ -77,9 +77,17 @@ once.
 - Somebody with no library of their own can still ask: it goes to the Radarr or
   Sonarr server's default folder, as on the web. Hide the button if that isn't
   wanted; `GET /pipeline/title/.../libraries` lists none that is `mine`.
-- 409 on a movie: somebody else's request for it is still open. 202 on a show:
-  no season left to ask for. A title another library already has is copied, not
-  requested: see libraries below.
+- **Somebody else asked for it already: ask all the same.** `mediaInfo` on
+  `GET /movie/{id}` and `GET /tv/{id}` has `joinable` (true: show Request, not
+  Requested) and, for a show, `joinableSeasons` (the seasons somebody else
+  asked for or has, that this person can still ask for). Missing means no.
+  `POST /request` then answers 201 with an ordinary request of their own,
+  pending or approved. It's downloaded once and lands in both libraries. Its
+  progress, arrival notice and cancel work like any other; `chooseDownload` is
+  false on it, and `cancel` stays true until it's in their library.
+- 409 on a movie: they (or somebody with the same library) asked already. 202
+  on a show: no season left to ask for. A movie another library already has is
+  copied, not requested: see libraries below.
 
 ## Calls to the Media Pipeline
 
