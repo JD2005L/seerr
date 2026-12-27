@@ -194,7 +194,8 @@ const read = (q) => call('/api/v1/request/fanout/status?' + q);
   }
 
   // The Levac TV app's own routes: nobody signed out, and there for the rest.
-  // 404 is fine for the release: this config may have none published.
+  // 404 is fine for the release (none published), and so is 503: it comes from
+  // the Media Pipeline, which this container may not reach.
   for (const path of ['/levactv/release', '/levactv/release/apk']) {
     const refused = await fetch(base + '/api/v1' + path);
     if (![401, 403].includes(refused.status))
@@ -204,8 +205,9 @@ const read = (q) => call('/api/v1/request/fanout/status?' + q);
   if (
     release.status === 200
       ? !/^[0-9a-f]{64}$/.test(release.data.sha256)
-      : release.status !== 404 ||
-        release.data.message !== 'No release is published.'
+      : release.status !== 503 &&
+        (release.status !== 404 ||
+          release.data.message !== 'No release is published.')
   )
     fail('Levac TV release broken: ' + JSON.stringify(release));
 

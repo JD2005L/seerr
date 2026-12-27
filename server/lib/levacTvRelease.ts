@@ -1,21 +1,18 @@
-// Levac fork: the Levac TV app's current release, read from two files somebody
-// put on the host. There is no upload, and nothing a caller sends picks a file.
+// Levac fork: the Levac TV app's current release. It is published in one place,
+// the Media Pipeline, and passed on from there; nothing is kept here.
 //
-//   ${CONFIG_DIRECTORY}/levac-tv/release.json
-//     {"versionCode": 12, "versionName": "1.2.0", "file": "levac-tv-12.apk",
-//      "sha256": "<64 hex>", "size": 12345678, "publishedAt": "<ISO date>"}
-//   ${CONFIG_DIRECTORY}/levac-tv/<file>
-//
-// Until both are there and the APK is exactly what release.json says, nothing
-// is published.
+// The pipeline's url and read key come from levac-pipeline.json (see
+// pipelineStatus.ts). The two paths below are fixed: nothing a caller sends
+// reaches them, no redirect is followed, and only the version's own facts and
+// bytes come back.
+import { pipelineSources } from '@server/lib/pipelineStatus';
 import logger from '@server/logger';
-import { appDataPath } from '@server/utils/appDataVolume';
-import { createHash } from 'crypto';
-import { constants } from 'fs';
-import { open, readFile, type FileHandle } from 'fs/promises';
-import path from 'path';
+import http from 'http';
+import https from 'https';
 
 const LABEL = 'Levac TV Release';
+const ANNOUNCEMENT = '/api/levactv/family/release';
+const APK = `${ANNOUNCEMENT}/apk`;
 
 /** What GET /levactv/release answers. The installer app relies on this shape. */
 export interface LevacTvRelease {
@@ -28,107 +25,170 @@ export interface LevacTvRelease {
 }
 
 /** Changed in tests. */
-export const levacTvFiles = { dir: path.join(appDataPath(), 'levac-tv') };
+export const levacTvLimits = {
+  /** The app takes nothing bigger. */
+  maxApkBytes: 200 * 1024 * 1024,
+  /** For the pipeline to start answering. */
+  answerMs: 15_000,
+  /** A download that moves nothing for this long is given up. */
+  stallMs: 60_000,
+  cacheMs: 60_000,
+};
 
-// A plain name: no folders, no "..", nothing hidden.
-const APK_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}\.apk$/;
+/** The pipeline can't be asked, or what it said can't be right. */
+export class LevacTvUnavailable extends Error {}
 
 const whole = (n: unknown): n is number =>
   typeof n === 'number' && Number.isSafeInteger(n) && n > 0;
 
-function parse(json: string): { file: string; release: LevacTvRelease } {
+function parse(json: string): LevacTvRelease {
   const raw = JSON.parse(json) as Record<string, unknown> | null;
-  const { versionCode, versionName, file, sha256, size, publishedAt } =
-    raw ?? {};
+  const { versionCode, versionName, sha256, size, publishedAt } = raw ?? {};
   if (!whole(versionCode)) throw new Error('versionCode is not a number');
   if (typeof versionName !== 'string' || !versionName.trim())
     throw new Error('versionName is missing');
-  if (typeof file !== 'string' || !APK_NAME.test(file))
-    throw new Error('file is not a plain .apk file name');
   if (typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(sha256))
     throw new Error('sha256 is not 64 hex digits');
-  if (!whole(size)) throw new Error('size is not a number');
+  if (!whole(size) || size > levacTvLimits.maxApkBytes)
+    throw new Error('size is not a usable number');
   const published =
     typeof publishedAt === 'string' ? Date.parse(publishedAt) : NaN;
   if (Number.isNaN(published)) throw new Error('publishedAt is not a date');
   return {
-    file,
-    release: {
-      versionCode,
-      versionName: versionName.trim(),
-      sha256: sha256.toLowerCase(),
-      size,
-      publishedAt: new Date(published).toISOString(),
-    },
+    versionCode,
+    versionName: versionName.trim(),
+    sha256: sha256.toLowerCase(),
+    size,
+    publishedAt: new Date(published).toISOString(),
   };
 }
 
-// The last file hashed. Its hash holds while its time and size do.
-let hashed: { key: string; sha256: Promise<string> } | null = null;
-
-async function hashOf(apk: FileHandle): Promise<string> {
-  const hash = createHash('sha256');
-  for await (const chunk of apk.createReadStream({
-    start: 0,
-    autoClose: false,
-  }))
-    hash.update(chunk);
-  return hash.digest('hex');
-}
-
-function cachedHash(
-  file: string,
-  mtimeMs: number,
-  size: number,
-  apk: FileHandle
-): Promise<string> {
-  const key = `${file}|${mtimeMs}|${size}`;
-  if (hashed?.key !== key) {
-    const mine = { key, sha256: hashOf(apk) };
-    hashed = mine;
-    mine.sha256.catch(() => {
-      if (hashed === mine) hashed = null;
-    });
-  }
-  return hashed.sha256;
+interface Source {
+  url: string;
+  key: string;
 }
 
 /**
- * The release and its APK, open and checked; the caller closes it. It is sent
- * from this same handle, so a file swapped in meanwhile can't go out unchecked.
- * Null when nothing is published, or what is there doesn't match.
+ * One GET from the pipeline, on a connection of its own. Redirects are not
+ * followed. The response still has to be read or destroyed by the caller.
  */
-export async function openLevacTvRelease(): Promise<{
-  release: LevacTvRelease;
-  apk: FileHandle;
-} | null> {
-  let apk: FileHandle | undefined;
+function ask(
+  source: Source,
+  path: string,
+  signal?: AbortSignal
+): Promise<http.IncomingMessage> {
+  return new Promise((resolve, reject) => {
+    const url = new URL(source.url.replace(/\/+$/, '') + path);
+    const request = (url.protocol === 'https:' ? https : http).request(url, {
+      agent: false,
+      headers: { 'X-Api-Key': source.key },
+      signal,
+    });
+    const timer = setTimeout(
+      () => request.destroy(new Error('no answer in time')),
+      levacTvLimits.answerMs
+    );
+    request.once('response', (response) => {
+      clearTimeout(timer);
+      resolve(response);
+    });
+    request.on('error', (e) => {
+      clearTimeout(timer);
+      reject(e);
+    });
+    request.end();
+  });
+}
+
+async function fetchAnnouncement(
+  source: Source
+): Promise<LevacTvRelease | null> {
+  const signal = AbortSignal.timeout(levacTvLimits.answerMs);
+  const response = await ask(source, ANNOUNCEMENT, signal);
   try {
-    const { file, release } = parse(
-      await readFile(path.join(levacTvFiles.dir, 'release.json'), 'utf8')
-    );
-    // Not through a link: that could lead out of the folder.
-    apk = await open(
-      path.join(levacTvFiles.dir, file),
-      constants.O_RDONLY | constants.O_NOFOLLOW
-    );
-    const stat = await apk.stat();
-    if (!stat.isFile()) throw new Error(`${file} is not a file`);
-    if (stat.size !== release.size)
-      throw new Error(`${file} is ${stat.size} bytes, not ${release.size}`);
-    if (
-      (await cachedHash(file, stat.mtimeMs, stat.size, apk)) !== release.sha256
-    )
-      throw new Error(`the sha256 of ${file} is not the one in release.json`);
-    return { release, apk };
+    if (response.statusCode === 404) return null;
+    if (response.statusCode !== 200)
+      throw new Error(`the pipeline answered ${response.statusCode}`);
+    const chunks: Buffer[] = [];
+    let length = 0;
+    for await (const chunk of response) {
+      length += chunk.length;
+      if (length > 16_384) throw new Error('the announcement is too long');
+      chunks.push(chunk);
+    }
+    return parse(Buffer.concat(chunks).toString('utf8'));
+  } finally {
+    response.destroy();
+  }
+}
+
+let cached: {
+  from: string;
+  at: number;
+  release: LevacTvRelease | null;
+} | null = null;
+
+export function resetLevacTvCache(): void {
+  cached = null;
+}
+
+function unavailable(e: unknown): LevacTvUnavailable {
+  const why = (e as Error).message;
+  logger.warn(`Couldn't get the Levac TV release: ${why}`, { label: LABEL });
+  return new LevacTvUnavailable(why);
+}
+
+/**
+ * The published release, or null when there is none (or no pipeline is set up).
+ * Throws LevacTvUnavailable when that can't be told: never taken for "none".
+ */
+export async function levacTvRelease({
+  fresh = false,
+} = {}): Promise<LevacTvRelease | null> {
+  const source = pipelineSources.config();
+  if (!source) return null;
+  const from = `${source.url}\n${source.key}`;
+  if (
+    !fresh &&
+    cached?.from === from &&
+    Date.now() - cached.at < levacTvLimits.cacheMs
+  )
+    return cached.release;
+  try {
+    const release = await fetchAnnouncement(source);
+    cached = { from, at: Date.now(), release };
+    return release;
   } catch (e) {
-    await apk?.close().catch(() => undefined);
-    const { code, path: missing } = e as NodeJS.ErrnoException;
-    // No release.json: simply nothing published yet.
-    if (code !== 'ENOENT' || !missing?.endsWith('release.json'))
-      logger.warn(`Not serving the Levac TV release: ${(e as Error).message}`, {
-        label: LABEL,
-      });
-    return null;
+    cached = null;
+    throw unavailable(e);
+  }
+}
+
+/**
+ * The release and its APK as it arrives from the pipeline; the caller reads or
+ * destroys it. Its length is the announced size. Null when nothing is
+ * published. `signal` ends the request (the person who asked has gone).
+ */
+export async function openLevacTvApk(signal: AbortSignal): Promise<{
+  release: LevacTvRelease;
+  apk: http.IncomingMessage;
+} | null> {
+  // Asked afresh: the size has to be that of the file fetched next.
+  const release = await levacTvRelease({ fresh: true });
+  const source = pipelineSources.config();
+  if (!release || !source) return null;
+  try {
+    const apk = await ask(source, APK, signal);
+    if (apk.statusCode === 200) {
+      if (apk.headers['content-length'] === String(release.size))
+        return { release, apk };
+      apk.destroy();
+      throw new Error('the APK is not the announced size');
+    }
+    apk.destroy();
+    if (apk.statusCode === 404) return null;
+    throw new Error(`the pipeline answered ${apk.statusCode}`);
+  } catch (e) {
+    throw unavailable(e);
   }
 }

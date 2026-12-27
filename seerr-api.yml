@@ -8069,6 +8069,8 @@ paths:
           description: Not signed in
         '404':
           description: Nothing is published
+        '503':
+          description: The release can't be checked right now
   /levactv/release/apk:
     get:
       summary: Download the current Levac TV app
@@ -8087,6 +8089,8 @@ paths:
           description: Not signed in
         '404':
           description: Nothing is published
+        '503':
+          description: The release can't be fetched right now
   /library/mine:
     get:
       summary: Titles in the libraries the signed-in person can see
