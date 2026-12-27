@@ -332,7 +332,7 @@ export class MediaRequest {
       });
     }
 
-    // Levac fork: no rule matched (anime skips them), so into their own library.
+    // Levac fork: no rule gave a folder (anime skips them), so into their own library.
     const own = rootFolder
       ? null
       : await ownLibraryFolder(
@@ -343,7 +343,8 @@ export class MediaRequest {
         );
     if (own) {
       rootFolder = own.rootFolder;
-      tags = own.tags;
+      // A rule can match and name no folder: keep the tags it gave.
+      tags = [...new Set([...own.tags, ...(tags ?? [])])];
     }
 
     if (requestBody.mediaType === MediaType.MOVIE) {

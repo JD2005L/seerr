@@ -104,7 +104,7 @@ export async function keepStoredDestination<T extends Destination>(
 }
 
 /**
- * Where a request goes that none of the person's rules matched. Seerr skips
+ * Where a request goes that no rule gave a folder. Seerr skips
  * ordinary rules for anime, which would leave it to the server's own folder:
  * somebody else's library. Null when they have no library on that server.
  */

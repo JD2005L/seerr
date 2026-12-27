@@ -14,6 +14,8 @@ import { getRepository } from '@server/datasource';
 import { MediaRequest } from '@server/entity/MediaRequest';
 import type { User } from '@server/entity/User';
 import type {
+  ImdbScore,
+  ImdbScores,
   PipelineRelease,
   PipelineReleaseSearch,
   PipelineRequestActions,
@@ -27,6 +29,7 @@ import { libraryAccess, ownerFromPath } from '@server/lib/libraryAccess';
 import { Permission } from '@server/lib/permissions';
 import {
   PipelineError,
+  imdbKey,
   pipelineActions,
   pipelineClient,
   pipelineFailure,
@@ -254,6 +257,43 @@ function toDetail(
       return text ? [{ at: e.at ?? null, kind: e.kind ?? '', text }] : [];
     }),
   };
+}
+
+/** A score with nothing else in it; undefined when it isn't one. */
+function imdbScore(raw: unknown): ImdbScore | null | undefined {
+  if (raw === null) return null;
+  const { imdbId, rating, votes } = (raw ?? {}) as Record<string, unknown>;
+  return typeof imdbId === 'string' &&
+    /^tt\d{1,12}$/.test(imdbId) &&
+    typeof rating === 'number' &&
+    typeof votes === 'number'
+    ? { imdbId, rating, votes }
+    : undefined;
+}
+
+/**
+ * IMDb's scores for these titles, the same for everybody. They are an extra on
+ * the TV's pages, so a pipeline that can't give them is an answer, not an error.
+ */
+export async function imdbScores(
+  titles: { type: MediaType; tmdbId: number }[]
+): Promise<ImdbScores> {
+  try {
+    await requireAction('imdb');
+    const got = (await pipelineClient.imdb(titles))?.scores;
+    if (!got || typeof got !== 'object')
+      return { available: false, scores: {} };
+    const scores: ImdbScores['scores'] = {};
+    for (const { type, tmdbId } of titles) {
+      const key = imdbKey(type, tmdbId);
+      const score = imdbScore(got[key]);
+      if (score !== undefined) scores[key] = score;
+    }
+    return { available: true, scores };
+  } catch (e) {
+    if (e instanceof PipelineError) return { available: false, scores: {} };
+    throw e;
+  }
 }
 
 /** The trackers for one title: every request of it this person can see. */
