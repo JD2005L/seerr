@@ -155,8 +155,8 @@ build), and the `watchtower` container (it only watched Seerr).
   `fork/TV-API.md` lists every call, who may make it and what it answers.
   - Added for it: `GET /pipeline/requests`, `/pipeline/requests/{id}`,
     `/pipeline/libraries` and `/pipeline/title/{type}/{id}/delete`.
-  - The app's releases: `GET /levactv/release` and `/levactv/release/apk`, from
-    `levac-tv/release.json` and the APK beside it in the config directory. Code:
+  - The app's releases: `GET /levactv/release` and `/levactv/release/apk`,
+    passed on from the Media Pipeline, where they are published. Code:
     `server/lib/levacTvRelease.ts`, `server/routes/levactv.ts`.
   - A request by anyone but a request manager goes to their own library. The
     root folder, server and tags they send are thrown away, on asking and on
