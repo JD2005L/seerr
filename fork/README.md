@@ -215,6 +215,12 @@ build), and the `watchtower` container (it only watched Seerr).
     library, read at most every 10 minutes. Plex's list doesn't tell seasons or
     quality, so a show or 4K request also needs the title to have arrived there
     after the request; if they already had it, nothing is sent.
+  - Time limits, because TMDB and Plex are asked without a timeout: 5 minutes
+    for a whole check, 30 seconds for one title. What wasn't claimed by then is
+    tried again on the next run, titles that hung last. A check that is given
+    up logs `Check given up` (label `Available Notice`) and can't record or
+    claim anything if it wakes up later. A Plex read that hung is tried again
+    after the usual 10 minutes.
   - No `levac-pipeline.json`: upstream's messages, unchanged.
   - Code: `server/lib/availableNotice.ts`, with `pipelineSources.config()`
     checks in `MediaRequestSubscriber` and `MediaRequest`.
