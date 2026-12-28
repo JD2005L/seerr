@@ -29,6 +29,7 @@ import {
   type RadarrSettings,
   type SonarrSettings,
 } from '@server/lib/settings';
+import logger from '@server/logger';
 import { setupTestDb } from '@server/test/db';
 import { SECTIONS, seedPeople, type People } from '@server/test/pipeline';
 import { resetAvailableNotice, runAvailableNotice } from './availableNotice';
@@ -659,6 +660,298 @@ describe('available notice', () => {
       };
       await minute();
       assert.deepEqual(available(), []);
+    });
+  });
+
+  describe('something that never answers', () => {
+    const MINUTE = 60_000;
+    const TITLE_LIMIT = 30_000;
+    const CHECK_LIMIT = 5 * MINUTE;
+    let errors: ReturnType<typeof mock.method>;
+
+    beforeEach(() => {
+      mock.timers.reset();
+      mock.timers.enable({ apis: ['Date', 'setTimeout'], now });
+      errors = mock.method(logger, 'error', () => logger);
+    });
+
+    afterEach(() => {
+      movie.mock.restore();
+      errors.mock.restore();
+    });
+
+    /** Real time for the database and whatever waits on it. */
+    async function until(what: () => boolean) {
+      for (let i = 0; i < 5000 && !what(); i++)
+        await new Promise((ok) => setImmediate(ok));
+      assert.ok(what(), 'never happened');
+    }
+    /** Long enough for something that woke up late to do its harm. */
+    async function quiet() {
+      for (let i = 0; i < 200; i++) await new Promise((ok) => setImmediate(ok));
+    }
+
+    /** A call that stays open until it's answered, if ever. */
+    function hung<T>() {
+      const open: ((value: T) => void)[] = [];
+      return {
+        open,
+        call: () => new Promise<T>((ok) => open.push(ok)),
+      };
+    }
+
+    const given = () =>
+      errors.mock.calls
+        .map((c) => c.arguments as unknown as [string, { label: string }])
+        .filter(([text]) => /given up/.test(text))
+        .map(([text, { label }]) => `${label}: ${text}`);
+    const GIVEN_UP =
+      'Available Notice: Check given up, the next run starts over: not finished in 300 seconds';
+
+    const readAt = async () => {
+      const [row] = await datasource.query(
+        'select noted_at as at from request_available_notice where request_id = 0'
+      );
+      return Number(row.at);
+    };
+
+    /** One request in the pipeline's list, and one only Plex knows about. */
+    async function listedAndNot() {
+      await started();
+      const has = await title(MediaType.MOVIE, 61, MediaStatus.AVAILABLE);
+      const unlisted = await ask(has, people.robin);
+      settings.radarr = [];
+      const media = await title(MediaType.MOVIE, 62, MediaStatus.PROCESSING);
+      const listed = await ask(media, people.sam);
+      rows = [there(listed.id)];
+      plex = [
+        {
+          owner: 'robin',
+          type: MediaType.MOVIE,
+          tmdbId: 61,
+          addedAt: Date.now(),
+        },
+      ];
+      return { listed, unlisted };
+    }
+
+    it('gives up a check, and the next run works', async () => {
+      const { listed, unlisted } = await listedAndNot();
+      const load = librarySources.loadIndex;
+      const plexCall = hung<Awaited<ReturnType<typeof load>>>();
+      librarySources.loadIndex = plexCall.call;
+      const check = minute();
+      await until(() => plexCall.open.length === 1);
+      mock.timers.tick(CHECK_LIMIT - 1);
+      await quiet();
+      assert.deepEqual(given(), []);
+      mock.timers.tick(1);
+      await check;
+      assert.deepEqual(given(), [GIVEN_UP]);
+      assert.deepEqual(available(), []);
+
+      // Plex still hangs, but isn't asked again so soon.
+      await minute();
+      assert.deepEqual(available(), [news(listed, people.sam)]);
+      librarySources.loadIndex = load;
+      await minute(10 * MINUTE);
+      assert.deepEqual(available(), [
+        news(listed, people.sam),
+        news(unlisted, people.robin),
+      ]);
+      assert.equal(given().length, 1);
+    });
+
+    it("doesn't cut off a slow read of the libraries", async () => {
+      const { listed, unlisted } = await listedAndNot();
+      const index = await librarySources.loadIndex();
+      const plexCall = hung<typeof index>();
+      librarySources.loadIndex = plexCall.call;
+      const check = minute();
+      await until(() => plexCall.open.length === 1);
+      mock.timers.tick(4 * MINUTE);
+      plexCall.open[0](index);
+      await check;
+      assert.deepEqual(available(), [
+        news(listed, people.sam),
+        news(unlisted, people.robin),
+      ]);
+      assert.deepEqual(given(), []);
+    });
+
+    it('a check that wakes up after it was given up changes nothing', async () => {
+      const { listed, unlisted } = await listedAndNot();
+      const index = await librarySources.loadIndex();
+      const plexCall = hung<typeof index>();
+      librarySources.loadIndex = plexCall.call;
+      // Long enough after the last one that it would note when it read.
+      const old = minute(20 * MINUTE);
+      await until(() => plexCall.open.length === 1);
+      mock.timers.tick(CHECK_LIMIT);
+      await old;
+
+      const tmdbCall = hung<never>();
+      movie.mock.mockImplementation(tmdbCall.call);
+      mock.timers.tick(MINUTE);
+      const newer = runAvailableNotice();
+      await until(() => tmdbCall.open.length === 1);
+      const noted = await readAt();
+      assert.equal(noted, Date.now());
+
+      plexCall.open[0](index);
+      await quiet();
+      assert.equal(tmdbCall.open.length, 1);
+      assert.equal(await readAt(), noted);
+      assert.equal(runAvailableNotice(), newer);
+      assert.deepEqual(available(), []);
+
+      movie.mock.restore();
+      tmdbCall.open[0]({ title: 'Movie 62', overview: '' } as never);
+      await newer;
+      assert.deepEqual(available(), [news(listed, people.sam)]);
+      librarySources.loadIndex = async () => index;
+      await minute(10 * MINUTE);
+      await minute(10 * MINUTE);
+      assert.deepEqual(available(), [
+        news(listed, people.sam),
+        news(unlisted, people.robin),
+      ]);
+    });
+
+    it("a first run that wakes up late doesn't record what came after it", async () => {
+      settings.radarr = [];
+      const media = await title(MediaType.MOVIE, 63, MediaStatus.PROCESSING);
+      const request = await ask(media, people.sam);
+      const pipelineCall = hung<PipelineRow[]>();
+      const read = pipelineSources.fetchRows;
+      pipelineSources.fetchRows = pipelineCall.call;
+      const old = minute();
+      await until(() => pipelineCall.open.length === 1);
+      mock.timers.tick(CHECK_LIMIT);
+      await old;
+
+      pipelineSources.fetchRows = read;
+      resetPipelineCache();
+      rows = [waiting(request.id)];
+      await started();
+      media.status = MediaStatus.AVAILABLE;
+      await getRepository(Media).save(media);
+      assert.equal(await statusOf(request.id), MediaRequestStatus.COMPLETED);
+      const noted = await readAt();
+      pipelineCall.open[0](rows);
+      await quiet();
+      assert.equal(await readAt(), noted);
+
+      resetPipelineCache();
+      rows = [there(request.id)];
+      await minute();
+      assert.deepEqual(available(), [news(request, people.sam)]);
+    });
+
+    it('one title that hangs keeps nobody else waiting, run after run', async () => {
+      await started();
+      settings.radarr = [];
+      const stuck = await ask(
+        await title(MediaType.MOVIE, 64, MediaStatus.PROCESSING),
+        people.sam
+      );
+      const media = await title(MediaType.MOVIE, 65, MediaStatus.PROCESSING);
+      const tmdbCall = hung<never>();
+      movie.mock.mockImplementation(async ({ movieId }) =>
+        movieId === 64
+          ? tmdbCall.call()
+          : ({ title: `Movie ${movieId}`, overview: '' } as never)
+      );
+      const expected: string[] = [];
+      rows = [there(stuck.id)];
+      for (const user of [people.casey, people.jo, people.max]) {
+        const request = await ask(media, user);
+        rows = [...rows, there(request.id)];
+        expected.push(news(request, user));
+        const lookups = tmdbCall.open.length;
+        const check = minute();
+        await until(() => tmdbCall.open.length === lookups + 1);
+        mock.timers.tick(TITLE_LIMIT);
+        await check;
+        assert.deepEqual(available(), expected);
+      }
+      assert.deepEqual(given(), []);
+
+      // Answers to questions that were given up send nothing by themselves.
+      for (const answer of tmdbCall.open)
+        answer({ title: 'Movie 64', overview: '' } as never);
+      await quiet();
+      assert.deepEqual(available(), expected);
+      movie.mock.restore();
+      await minute();
+      await minute();
+      assert.deepEqual(available(), [...expected, news(stuck, people.sam)]);
+    });
+
+    it('titles that hang for a whole check go last in the next', async () => {
+      await started();
+      settings.radarr = [];
+      const requests: MediaRequest[] = [];
+      for (let i = 0; i < 11; i++)
+        requests.push(
+          await ask(
+            await title(MediaType.MOVIE, 70 + i, MediaStatus.PROCESSING),
+            people.sam
+          )
+        );
+      const last = requests[10];
+      rows = requests.map((r) => there(r.id));
+      const tmdbCall = hung<never>();
+      movie.mock.mockImplementation(async ({ movieId }) =>
+        movieId < 80
+          ? tmdbCall.call()
+          : ({ title: `Movie ${movieId}`, overview: '' } as never)
+      );
+      const check = minute();
+      for (let i = 1; i <= 10; i++) {
+        await until(() => tmdbCall.open.length === i);
+        mock.timers.tick(TITLE_LIMIT);
+      }
+      await check;
+      assert.deepEqual(given(), [GIVEN_UP]);
+
+      const next = minute();
+      await until(() => tmdbCall.open.length === 11);
+      assert.deepEqual(available(), [news(last, people.sam)]);
+      movie.mock.restore();
+      for (const answer of tmdbCall.open)
+        answer({ title: 'A movie', overview: '' } as never);
+      await next;
+      await minute();
+      assert.deepEqual(
+        available().sort(),
+        requests.map((r) => news(r, people.sam)).sort()
+      );
+    });
+
+    it('sends what was claimed when the time ran out, once', async () => {
+      await started();
+      settings.radarr = [];
+      const media = await title(MediaType.MOVIE, 66, MediaStatus.PROCESSING);
+      const request = await ask(media, people.sam);
+      rows = [there(request.id)];
+      // The record is in and waits for somebody else's transaction to end.
+      const other = datasource.createQueryRunner();
+      await other.startTransaction();
+      const check = minute();
+      await until(() => movie.mock.callCount() === 1);
+      await quiet();
+      await other.commitTransaction();
+      assert.deepEqual(available(), []);
+      mock.timers.tick(TITLE_LIMIT);
+      await check;
+      assert.match(
+        String(errors.mock.calls.at(-1)?.arguments[0]),
+        /not finished in 30 seconds/
+      );
+      await quiet();
+      await minute();
+      assert.deepEqual(available(), [news(request, people.sam)]);
     });
   });
 

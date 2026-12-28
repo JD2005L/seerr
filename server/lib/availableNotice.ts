@@ -16,6 +16,10 @@
 // sent, so a crash can lose a message but never repeat one. Row 0 is the last
 // time the pipeline could be read. No row 0 is the first run: whatever is
 // finished by then is recorded and nobody is told.
+//
+// Hung: TMDB and Plex are asked without a timeout, so a check and each title in
+// it have a time limit. What is given up can't be stopped and may still wake up
+// later: it may read, but looks at its signal right before it writes or claims.
 import {
   MediaRequestStatus,
   MediaStatus,
@@ -46,6 +50,10 @@ const STAMP_MS = 10 * 60_000;
 /** How often Plex's libraries are read for requests the pipeline doesn't list. */
 const LIBRARY_MS = 10 * 60_000;
 const SETTLE_MS = 10_000;
+/** A whole check; long enough for a slow read of big Plex libraries. */
+const CHECK_LIMIT_MS = 5 * 60_000;
+/** Telling about one title, which is one question to TMDB. */
+const TITLE_LIMIT_MS = 30_000;
 
 const LAST_READ = 0;
 
@@ -55,6 +63,34 @@ interface Arrival {
   id: number;
   /** When it got there, in ms, if known. */
   at: number | null;
+}
+
+class GaveUp extends Error {}
+
+/**
+ * Waits for [work] for at most [ms], then throws GaveUp. The work itself goes
+ * on; its signal is aborted by then, and how it ends is ignored.
+ */
+async function within(
+  ms: number,
+  work: (signal: AbortSignal) => Promise<void>
+): Promise<void> {
+  const limit = new AbortController();
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      work(limit.signal),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          const e = new GaveUp(`not finished in ${ms / 1000} seconds`);
+          limit.abort(e);
+          reject(e);
+        }, ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // Every value put into the statements below is one of our own integers or
@@ -91,7 +127,8 @@ async function waitingIds(): Promise<number[]> {
 
 /**
  * Finishes these requests without telling anyone, and notes that the pipeline
- * was read. One statement, so the two can't come apart.
+ * was read, never an earlier time than is there. One statement, so the two
+ * can't come apart.
  */
 async function recordQuietly(
   ids: number[],
@@ -108,7 +145,8 @@ async function recordQuietly(
     where r.id in (${idList(ids)})${completed}
     union all select ${LAST_READ}, 'read', ${now} where 1 = 1
     on conflict (request_id) do update set noted_at = excluded.noted_at
-    where request_available_notice.request_id = ${LAST_READ}`
+    where request_available_notice.request_id = ${LAST_READ}
+    and request_available_notice.noted_at < excluded.noted_at`
   );
 }
 
@@ -194,12 +232,19 @@ function arrivedInOwn(
 
 let libraryAt = 0;
 
-async function unlistedArrivals(ids: number[], now: number) {
+async function unlistedArrivals(
+  ids: number[],
+  now: number,
+  signal: AbortSignal
+) {
   if (!ids.length || now - libraryAt < LIBRARY_MS) return [];
   const requests = (
     await getRepository(MediaRequest).find({ where: { id: In(ids) } })
   ).filter(availableSomewhere);
   if (!requests.length) return [];
+  signal.throwIfAborted();
+  // Before the read, so one that hangs isn't started again by the next run,
+  // which would keep the requests in the pipeline's list waiting too.
   libraryAt = now;
   const index = await freshLibraryIndex();
   if (!index) return [];
@@ -211,13 +256,20 @@ async function unlistedArrivals(ids: number[], now: number) {
 
 // ---------------------------------------------------------------- the check
 
-async function tell(id: number): Promise<void> {
+/** When telling about a request was last given up, by request id. */
+const gaveUpAt = new Map<number, number>();
+
+/** [signals]: the check's and this title's. Once claimed, it is sent. */
+async function tell(id: number, signals: AbortSignal[]): Promise<void> {
   const request = await getRepository(MediaRequest).findOne({ where: { id } });
   if (!request || !FOLLOWED.includes(request.status)) return;
-  await new MediaRequestSubscriber().notifyInLibrary(request, () => claim(id));
+  await new MediaRequestSubscriber().notifyInLibrary(
+    request,
+    async () => !signals.some((s) => s.aborted) && claim(id)
+  );
 }
 
-async function check(): Promise<void> {
+async function check(signal: AbortSignal): Promise<void> {
   if (!pipelineSources.config()) return;
   await ensureTable();
   const now = Date.now();
@@ -228,6 +280,7 @@ async function check(): Promise<void> {
       ? !(await getRepository(MediaRequest).count())
       : !waiting.length;
   if (nothingToAsk) {
+    signal.throwIfAborted();
     if (last === null || now - last > STAMP_MS)
       await recordQuietly([], 'before', now);
     return;
@@ -247,6 +300,7 @@ async function check(): Promise<void> {
           })
         ).filter(availableSomewhere)
       : [];
+    signal.throwIfAborted();
     await recordQuietly(
       [...got.rows.filter(inLibrary), ...finished].map((r) => r.id),
       'before',
@@ -268,8 +322,9 @@ async function check(): Promise<void> {
       );
       return [{ id, at: Number.isNaN(at) ? null : at }];
     }),
-    ...(await unlistedArrivals(unlisted, now)),
+    ...(await unlistedArrivals(unlisted, now, signal)),
   ];
+  signal.throwIfAborted();
   const oldNews = (a: Arrival) =>
     now - last > LONG_MS && (a.at === null || now - a.at > LONG_MS);
   const late = arrived.filter(oldNews).map((a) => a.id);
@@ -281,10 +336,19 @@ async function check(): Promise<void> {
       { label: LABEL, requestIds: late }
     );
 
-  for (const { id } of arrived.filter((a) => !oldNews(a))) {
+  // Titles that hung go last, longest ago first, so they can't use up every
+  // check's time before the others had their turn.
+  const turn = ({ id }: Arrival) => gaveUpAt.get(id) ?? 0;
+  const news = arrived
+    .filter((a) => !oldNews(a))
+    .sort((a, b) => turn(a) - turn(b));
+  for (const { id } of news) {
+    signal.throwIfAborted();
     try {
-      await tell(id);
+      await within(TITLE_LIMIT_MS, (title) => tell(id, [signal, title]));
+      gaveUpAt.delete(id);
     } catch (e) {
+      if (e instanceof GaveUp) gaveUpAt.set(id, Date.now());
       logger.error(`Could not tell the requester: ${(e as Error)?.message}`, {
         label: LABEL,
         requestId: id,
@@ -297,14 +361,21 @@ let running: Promise<void> | null = null;
 
 export function resetAvailableNotice(): void {
   libraryAt = 0;
+  gaveUpAt.clear();
   running = null;
 }
 
-/** The job; a check that's still going is shared, not started again. */
+/**
+ * The job; a check that's still going is shared, not started again, until its
+ * time is up. Then the next run starts over with whatever wasn't claimed.
+ */
 export function runAvailableNotice(): Promise<void> {
-  running ??= check()
+  running ??= within(CHECK_LIMIT_MS, check)
     .catch((e) => {
-      logger.error(`Check failed: ${(e as Error)?.message}`, { label: LABEL });
+      logger.error(
+        `Check ${e instanceof GaveUp ? 'given up, the next run starts over' : 'failed'}: ${(e as Error)?.message}`,
+        { label: LABEL }
+      );
     })
     .finally(() => {
       running = null;
