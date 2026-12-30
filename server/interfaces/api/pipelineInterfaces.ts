@@ -201,8 +201,17 @@ export interface TitleLibrary {
   canAdd: boolean;
   canRemove: boolean;
   canDelete: boolean;
-  /** Deleting this copy deletes the files: no other library keeps one. */
+  /**
+   * Deleting this copy deletes files for good: no other library keeps the
+   * title, or some of the show's episodes are only in this one.
+   */
   lastCopy: boolean;
+  /**
+   * How many of the show's episodes only this library has; 0 for a movie. Null
+   * when that couldn't be checked (it can't be taken out or deleted then), and
+   * for a library that isn't the caller's to change.
+   */
+  onlyHere: number | null;
   why: string | null;
   /** The AI's part in a copy that failed or is taking long. */
   help: {

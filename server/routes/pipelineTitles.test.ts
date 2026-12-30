@@ -36,6 +36,7 @@ const { fake, forget, get, post } = setupPipeline();
 setupTestDb();
 
 const SHOW = 1399;
+const FILM = 603;
 let people: People;
 let show: Media;
 
@@ -65,7 +66,10 @@ beforeEach(async () => {
   );
 });
 
-/** Who has the show, as the pipeline reads it from Plex. */
+/**
+ * Who has the show, as the pipeline reads it from Plex: all 24 episodes in each
+ * of them, unless [more] says otherwise.
+ */
 function held(
   has: string[],
   more: Record<string, object> = {},
@@ -82,6 +86,7 @@ function held(
       canAdd: !has.includes(owner),
       canRemove: has.includes(owner) && has.length > 1,
       why: null,
+      onlyHere: has.length === 1 && has[0] === owner ? 24 : 0,
       ...more[owner],
     })),
   };
@@ -102,9 +107,11 @@ interface Lib {
   canRemove: boolean;
   canDelete: boolean;
   lastCopy: boolean;
+  onlyHere: number | null;
+  why: string | null;
 }
-const libs = async (who: User) => {
-  const res = await get(who, LIBRARIES);
+const libs = async (who: User, url = LIBRARIES) => {
+  const res = await get(who, url);
   assert.equal(res.status, 200, res.text);
   return Object.fromEntries(
     (res.body.libraries as Lib[]).map((l) => [l.owner, l])
@@ -337,12 +344,10 @@ describe('taking out, and the last copy', () => {
     held(['sam', 'robin', 'casey']);
     const all = await takeOut(people.jo, ['sam', 'robin', 'casey']);
     assert.equal(all.sam, null);
-    assert.equal(all.robin, null);
-    assert.match(all.casey ?? '', /only copy/);
-    assert.deepEqual(fake.sent(POST), [
-      { owner: 'sam', want: 'remove' },
-      { owner: 'robin', want: 'remove' },
-    ]);
+    // Which episodes these two hold may have changed with that.
+    assert.match(all.robin ?? '', /being taken out right now/);
+    assert.match(all.casey ?? '', /being taken out right now/);
+    assert.deepEqual(fake.sent(POST), [{ owner: 'sam', want: 'remove' }]);
   });
 
   it('counts a copy it could not take out, unless that may still go through', async () => {
@@ -375,6 +380,7 @@ describe('taking out, and the last copy', () => {
           has: true,
           state: leaving.has(owner) ? 'removing' : 'none',
           canRemove: true,
+          onlyHere: 0,
         })),
       },
     ]);
@@ -395,8 +401,10 @@ describe('taking out, and the last copy', () => {
 });
 
 describe('copying before the pipeline can do it', () => {
-  beforeEach(() => {
+  const FILM_LIBRARIES = `/pipeline/title/movie/${FILM}/libraries`;
+  beforeEach(async () => {
     pipelineSources.config = () => ({ url: fake.url, key: READ_KEY });
+    await seedMedia(MediaType.MOVIE, FILM, MediaStatus.AVAILABLE);
   });
   const ledger = () =>
     datasource.query(
@@ -462,33 +470,33 @@ describe('copying before the pipeline can do it', () => {
 
   it('takes out a copy that is not the only one', async () => {
     plexHas([
-      { owner: 'jo', type: MediaType.TV, tmdbId: SHOW },
-      { owner: 'robin', type: MediaType.TV, tmdbId: SHOW },
+      { owner: 'jo', type: MediaType.MOVIE, tmdbId: FILM },
+      { owner: 'robin', type: MediaType.MOVIE, tmdbId: FILM },
     ]);
-    const res = await post(people.robin, LIBRARIES, { want: 'remove' });
+    const res = await post(people.robin, FILM_LIBRARIES, { want: 'remove' });
     assert.deepEqual(res.body.results, [{ owner: 'robin', error: null }]);
-    plexHas([{ owner: 'jo', type: MediaType.TV, tmdbId: SHOW }]);
-    const last = await post(people.jo, LIBRARIES, { want: 'remove' });
+    plexHas([{ owner: 'jo', type: MediaType.MOVIE, tmdbId: FILM }]);
+    const last = await post(people.jo, FILM_LIBRARIES, { want: 'remove' });
     assert.match(last.body.results[0].error, /only copy/);
   });
 
   const both = () =>
     plexHas([
-      { owner: 'casey', type: MediaType.TV, tmdbId: SHOW },
-      { owner: 'robin', type: MediaType.TV, tmdbId: SHOW },
+      { owner: 'casey', type: MediaType.MOVIE, tmdbId: FILM },
+      { owner: 'robin', type: MediaType.MOVIE, tmdbId: FILM },
     ]);
-  const FANOUT = { mediaType: 'tv', tmdbId: SHOW };
+  const FANOUT = { mediaType: 'movie', tmdbId: FILM };
 
   it("doesn't take out the last copy while the other one is going", async () => {
     both();
-    const first = await post(people.robin, LIBRARIES, { want: 'remove' });
+    const first = await post(people.robin, FILM_LIBRARIES, { want: 'remove' });
     assert.deepEqual(first.body.results, [{ owner: 'robin', error: null }]);
     // Plex still shows both.
-    const { casey } = await libs(people.casey);
+    const { casey } = await libs(people.casey, FILM_LIBRARIES);
     assert.equal(casey.canRemove, false);
     assert.equal(casey.lastCopy, true);
     for (const who of [people.casey, people.jo]) {
-      const res = await post(who, LIBRARIES, {
+      const res = await post(who, FILM_LIBRARIES, {
         want: 'remove',
         owners: ['casey'],
       });
@@ -502,7 +510,7 @@ describe('copying before the pipeline can do it', () => {
 
   it('leaves one copy when a call names both', async () => {
     both();
-    const res = await post(people.jo, LIBRARIES, {
+    const res = await post(people.jo, FILM_LIBRARIES, {
       want: 'remove',
       owners: ['robin', 'casey'],
     });
@@ -511,18 +519,18 @@ describe('copying before the pipeline can do it', () => {
   });
 
   it('reads Plex again rather than trust the list it has', async () => {
-    plexHas([{ owner: 'casey', type: MediaType.TV, tmdbId: SHOW }]);
+    plexHas([{ owner: 'casey', type: MediaType.MOVIE, tmdbId: FILM }]);
     const later = librarySources.loadIndex;
     both();
-    await libs(people.casey);
+    await libs(people.casey, FILM_LIBRARIES);
     // Robin's copy went some other way since.
     librarySources.loadIndex = later;
-    const res = await post(people.casey, LIBRARIES, { want: 'remove' });
+    const res = await post(people.casey, FILM_LIBRARIES, { want: 'remove' });
     assert.match(res.body.results[0].error, /only copy/);
     librarySources.loadIndex = async () => {
       throw new Error('down');
     };
-    const unread = await post(people.casey, LIBRARIES, { want: 'remove' });
+    const unread = await post(people.casey, FILM_LIBRARIES, { want: 'remove' });
     assert.equal(unread.status, 503);
     assert.deepEqual(await ledger(), []);
   });
@@ -540,15 +548,15 @@ describe('copying before the pipeline can do it', () => {
       [200, { state: 'deleting', whole: false, owner: 'robin' }],
       [500, {}],
     ] as [number, unknown][]) {
-      fake.on(`GET /api/title/tv/${SHOW}/delete`, reply);
-      const res = await post(people.casey, LIBRARIES, { want: 'remove' });
+      fake.on(`GET /api/title/movie/${FILM}/delete`, reply);
+      const res = await post(people.casey, FILM_LIBRARIES, { want: 'remove' });
       assert.ok(res.body.results[0].error);
     }
     assert.deepEqual(await ledger(), []);
   });
 
   it('holds the older route to the same rule', async () => {
-    plexHas([{ owner: 'casey', type: MediaType.TV, tmdbId: SHOW }]);
+    plexHas([{ owner: 'casey', type: MediaType.MOVIE, tmdbId: FILM }]);
     const mine = (desiredState?: string) =>
       post(people.casey, '/request/fanout', { ...FANOUT, desiredState });
     assert.equal((await mine('present')).status, 200);
@@ -597,6 +605,36 @@ describe('copying before the pipeline can do it', () => {
     assert.equal((await ledger())[0].status, 'remove_pending');
   });
 
+  it("takes out no show: it can't tell which episodes the others have", async () => {
+    plexHas([
+      { owner: 'casey', type: MediaType.TV, tmdbId: SHOW },
+      { owner: 'robin', type: MediaType.TV, tmdbId: SHOW },
+    ]);
+    for (const who of [people.casey, people.jo]) {
+      const { casey } = await libs(who);
+      assert.equal(casey.onlyHere, null);
+      assert.equal(casey.canRemove, false);
+      assert.match(casey.why ?? '', /Couldn't check which episodes/);
+      const res = await post(who, LIBRARIES, {
+        want: 'remove',
+        owners: ['casey'],
+      });
+      assert.match(res.body.results[0].error, /Couldn't check which episodes/);
+    }
+    const show = { mediaType: 'tv', tmdbId: SHOW };
+    await post(people.casey, '/request/fanout', {
+      ...show,
+      desiredState: 'present',
+    });
+    const older = await post(people.casey, '/request/fanout', {
+      ...show,
+      desiredState: 'absent',
+    });
+    assert.equal(older.status, 409, older.text);
+    assert.match(older.body.message, /Couldn't check which episodes/);
+    assert.equal((await ledger())[0].status, 'pending');
+  });
+
   it("answers the pipeline's own calls there while it takes a copy out", async () => {
     // It asks with the admin key in the middle of our call: nothing may wait for the other.
     fake.reset();
@@ -611,7 +649,8 @@ describe('copying before the pipeline can do it', () => {
       const { owner } = body as { owner: string };
       for (const desiredState of ['present', 'absent']) {
         const res = await post(people.jo, '/request/fanout', {
-          ...FANOUT,
+          mediaType: 'tv',
+          tmdbId: SHOW,
           owner,
           desiredState,
         });
@@ -730,7 +769,12 @@ describe('deleting', () => {
       200,
       {
         copies: has.length,
-        libraries: has.map((owner) => ({ owner, has: true, state: 'none' })),
+        libraries: has.map((owner) => ({
+          owner,
+          has: true,
+          state: 'none',
+          onlyHere: has.length > 1 ? 0 : 24,
+        })),
       },
     ]);
     fake.on(`POST /api/title/tv/${SHOW}/delete`, ({ body }) => {
@@ -943,6 +987,217 @@ describe('deleting the last copy in your own library', () => {
     const res = await post(people.sam, LIBRARIES, { want: 'remove' });
     assert.match(res.body.results[0].error, /only copy.*Delete it instead/);
     assert.deepEqual(fake.did(), []);
+  });
+});
+
+describe('episodes that only one library has', () => {
+  const usual = levacDeletes.file;
+  let dir: string;
+  before(async () => {
+    dir = await mkdtemp(path.join(tmpdir(), 'levac-deletes-'));
+    levacDeletes.file = path.join(dir, 'levac-deletes.json');
+    // Robin's is a library that may not delete last copies.
+    await writeFile(levacDeletes.file, '{"ownLastCopy": ["sam"]}');
+  });
+  after(async () => {
+    levacDeletes.file = usual;
+    await rm(dir, { recursive: true, force: true });
+  });
+  beforeEach(() =>
+    fake.on(`POST /api/title/tv/${SHOW}/delete`, ({ body }) => [
+      202,
+      { state: 'deleting', ...(body as object) },
+    ])
+  );
+  const deleted = () => fake.sent(`POST /api/title/tv/${SHOW}/delete`);
+  const takeOut = async (who: User, ...owners: string[]) =>
+    (await post(who, LIBRARIES, { want: 'remove', owners })).body.results as {
+      owner: string;
+      error: string | null;
+    }[];
+  /** Jo's library has a few episodes; [owner] has those and 12 more. */
+  const partly = (owner: string, onlyHere: unknown = 12) =>
+    held([owner, 'jo'], { [owner]: { onlyHere } });
+
+  it('makes it the last copy, which its owner may delete', async () => {
+    partly('sam');
+    const { sam } = await libs(people.sam);
+    assert.equal(sam.lastCopy, true);
+    assert.equal(sam.onlyHere, 12);
+    assert.equal(sam.canRemove, false);
+    assert.equal(sam.canDelete, true);
+    assert.equal(sam.why, 'Only this library has 12 of its episodes.');
+    const [out] = await takeOut(people.sam, 'sam');
+    assert.match(out.error ?? '', /12 of its episodes.*Delete it instead/);
+    assert.deepEqual(fake.did(), []);
+    // Told that another library keeps it all: nothing goes.
+    const wrong = await post(people.sam, DELETE, { whole: false });
+    assert.equal(wrong.status, 409);
+    assert.match(
+      wrong.body.message,
+      /12 of its episodes.*Nothing was deleted: check and try again/
+    );
+    assert.deepEqual(deleted(), []);
+    const res = await post(people.sam, DELETE, { whole: true });
+    assert.equal(res.status, 202, res.text);
+    assert.deepEqual(deleted(), [{ owner: 'sam', whole: true }]);
+  });
+
+  it("isn't the last copy where others have all of it", async () => {
+    // Sam has more than Jo, so Jo's few are all in Sam's too.
+    partly('sam');
+    const { jo } = await libs(people.jo);
+    assert.equal(jo.lastCopy, false);
+    assert.equal(jo.onlyHere, 0);
+    assert.equal(jo.canRemove, true);
+    assert.equal((await post(people.jo, DELETE, { whole: true })).status, 409);
+    assert.equal((await post(people.jo, DELETE, { whole: false })).status, 202);
+    assert.deepEqual(deleted(), [{ owner: 'jo', whole: false }]);
+  });
+
+  it('refuses an owner who may not delete last copies', async () => {
+    partly('robin', 1);
+    const { robin } = await libs(people.robin);
+    assert.equal(robin.lastCopy, true);
+    assert.equal(robin.onlyHere, 1);
+    assert.equal(robin.canRemove, false);
+    assert.equal(robin.canDelete, false);
+    for (const whole of [true, false]) {
+      const res = await post(people.robin, DELETE, { whole });
+      assert.equal(res.status, 403);
+      assert.match(res.body.message, /1 of its episodes.*manages requests/);
+    }
+    const [out] = await takeOut(people.robin, 'robin');
+    assert.match(out.error ?? '', /1 of its episodes.*manages requests/);
+    assert.deepEqual(fake.did(), []);
+    // With nothing of its own in it, it's an ordinary copy.
+    partly('robin', 0);
+    assert.equal((await libs(people.robin)).robin.canDelete, true);
+    const res = await post(people.robin, DELETE, { whole: false });
+    assert.equal(res.status, 202, res.text);
+  });
+
+  it('lets a manager delete it, told that it is the last, not take it out', async () => {
+    partly('robin');
+    const { robin } = await libs(people.jo);
+    assert.equal(robin.lastCopy, true);
+    assert.equal(robin.canRemove, false);
+    assert.equal(robin.canDelete, true);
+    const [out] = await takeOut(people.jo, 'robin');
+    assert.match(out.error ?? '', /Delete it instead/);
+    const ask = (whole: boolean) =>
+      post(people.jo, DELETE, { whole, owner: 'robin' });
+    assert.equal((await ask(false)).status, 409);
+    assert.deepEqual(fake.did(), []);
+    assert.equal((await ask(true)).status, 202);
+    assert.deepEqual(deleted(), [{ owner: 'robin', whole: true }]);
+  });
+
+  it("tells it only to those who may know it's the last copy", async () => {
+    partly('sam');
+    const { sam } = await libs(people.robin);
+    assert.equal(sam.has, true);
+    assert.equal(sam.lastCopy, false);
+    assert.equal(sam.onlyHere, null);
+    assert.equal(sam.why, null);
+  });
+
+  it("takes nothing out and deletes nothing while they can't be counted", async () => {
+    for (const has of [['sam', 'jo'], ['sam']])
+      // Undefined is left out of the JSON: a pipeline from before this.
+      for (const onlyHere of [null, undefined, '3', -1, 1.5]) {
+        held(has, { sam: { onlyHere, canRemove: true } });
+        for (const who of [people.sam, people.jo]) {
+          const { sam } = await libs(who);
+          assert.equal(sam.onlyHere, null);
+          assert.equal(sam.canRemove, false);
+          assert.equal(sam.canDelete, false);
+          assert.match(sam.why ?? '', /Couldn't check which episodes/);
+          const [out] = await takeOut(who, 'sam');
+          assert.match(out.error ?? '', /Couldn't check which episodes/);
+          for (const whole of [true, false]) {
+            const res = await post(who, DELETE, { whole, owner: 'sam' });
+            assert.equal(res.status, 503);
+            assert.match(res.body.message, /Couldn't check which episodes/);
+          }
+        }
+      }
+    assert.deepEqual(fake.did(), []);
+    // Copying it in needs no count.
+    held(['sam'], { sam: { onlyHere: null } });
+    const res = await post(people.robin, LIBRARIES, { want: 'add' });
+    assert.deepEqual(res.body.results, [{ owner: 'robin', error: null }]);
+  });
+
+  it("doesn't take out two libraries that keep each other's episodes", async () => {
+    // Every episode is in two of the three, so none has one to itself.
+    const three = ['sam', 'robin', 'jo'];
+    held(three);
+    const both = await takeOut(people.jo, 'sam', 'robin');
+    assert.equal(both[0].error, null);
+    assert.match(both[1].error ?? '', /being taken out right now/);
+    assert.deepEqual(fake.sent(`POST /api/libraries/tv/${SHOW}`), [
+      { owner: 'sam', want: 'remove' },
+    ]);
+    // The same in a call of its own while the first is on its way out.
+    fake.calls = [];
+    held(three, { sam: { state: 'removing' } });
+    const { robin } = await libs(people.jo);
+    assert.equal(robin.canRemove, false);
+    assert.equal(robin.canDelete, false);
+    const [later] = await takeOut(people.jo, 'robin');
+    assert.match(later.error ?? '', /being taken out right now/);
+    for (const whole of [true, false]) {
+      const res = await post(people.jo, DELETE, { whole, owner: 'robin' });
+      assert.equal(res.status, 409);
+    }
+    assert.deepEqual(fake.did(), []);
+    // One that was refused is still there, so the next may go.
+    held(three);
+    fake.on(`POST /api/libraries/tv/${SHOW}`, ({ body }) =>
+      (body as { owner: string }).owner === 'sam'
+        ? [409, { error: 'Not now.' }]
+        : [200, {}]
+    );
+    assert.deepEqual(await takeOut(people.jo, 'sam', 'robin'), [
+      { owner: 'sam', error: 'Not now.' },
+      { owner: 'robin', error: null },
+    ]);
+  });
+
+  it('leaves movies as they were, whatever the count says', async () => {
+    const at = `/api/libraries/movie/${FILM}`;
+    const film = (onlyHere: unknown, ...has: string[]) => {
+      const libraries = has.map((owner) => ({
+        owner,
+        has: true,
+        canRemove: has.length > 1,
+        onlyHere,
+      }));
+      fake.on(`GET ${at}`, [200, { copies: has.length, libraries }]);
+      fake.on(`POST ${at}`, [200, {}]);
+    };
+    const url = `/pipeline/title/movie/${FILM}`;
+    for (const onlyHere of [undefined, null, 0, 5]) {
+      film(onlyHere, 'sam', 'robin', 'jo');
+      const { sam } = await libs(people.sam, `${url}/libraries`);
+      assert.equal(sam.lastCopy, false);
+      assert.equal(sam.onlyHere, 0);
+      assert.equal(sam.canRemove, true);
+      // Two of three in one call, as before.
+      const res = await post(people.jo, `${url}/libraries`, {
+        want: 'remove',
+        owners: ['sam', 'robin', 'jo'],
+      });
+      const errors = res.body.results.map((x: { error: string }) => x.error);
+      assert.deepEqual(errors.slice(0, 2), [null, null]);
+      assert.match(errors[2], /only copy/);
+      film(onlyHere, 'robin');
+      const last = (await libs(people.robin, `${url}/libraries`)).robin;
+      assert.equal(last.lastCopy, true);
+      assert.equal(last.onlyHere, 0);
+      assert.equal(last.canDelete, false);
+    }
   });
 });
 
