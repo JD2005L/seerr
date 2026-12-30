@@ -1,5 +1,13 @@
 import assert from 'node:assert/strict';
-import { afterEach, before, beforeEach, describe, it, mock } from 'node:test';
+import {
+  after,
+  afterEach,
+  before,
+  beforeEach,
+  describe,
+  it,
+  mock,
+} from 'node:test';
 
 import TheMovieDb from '@server/api/themoviedb';
 import type {
@@ -23,11 +31,14 @@ import {
   resetLibraryAccessCache,
 } from '@server/lib/libraryAccess';
 import { Permission } from '@server/lib/permissions';
+import { resetPipelineCapabilities } from '@server/lib/pipelineClient';
+import { pipelineSources } from '@server/lib/pipelineStatus';
 import type { RadarrSettings, SonarrSettings } from '@server/lib/settings';
 import { getSettings } from '@server/lib/settings';
 import { checkUser } from '@server/middleware/auth';
 import { MediaRequestSubscriber } from '@server/subscriber/MediaRequestSubscriber';
 import { setupTestDb } from '@server/test/db';
+import { CONTROL_KEY, FakePipeline, READ_KEY } from '@server/test/pipeline';
 import {
   assertNoCredentials,
   seedUserSettings,
@@ -2495,31 +2506,77 @@ describe('per-owner library fan-out', () => {
     assert.strictEqual(status.body.removable, true);
   });
 
-  it('updates an existing request-backed row instead of duplicating it', async () => {
-    const demo = await loginAs('demo@seerr.dev', 'test1234');
-    const owner = (
-      await demo.get('/request/fanout/status?mediaType=tv&tvdbId=765432')
-    ).body.owner;
-    await datasource.query(
-      `insert into media_fanout_intent
-      (requestId, mediaType, app, tvdbId, owner, source, status)
-      values(?, ?, ?, ?, ?, ?, ?)`,
-      [1234, 'tv', 'sonarr', 765432, owner, 'request', 'fulfilled']
-    );
-    const removal = await demo
-      .post('/request/fanout')
-      .send({ mediaType: 'tv', tmdbId: 765431, tvdbId: 765432 });
-    assert.strictEqual(removal.status, 200);
-    assert.strictEqual(removal.body.status, 'remove_pending');
-    assert.strictEqual(
-      (
-        await datasource.query(
-          'select id from media_fanout_intent where owner = ?',
-          [owner]
+  describe('taking out a show that came with a request', () => {
+    const SHOW = { mediaType: 'tv', tmdbId: 765431, tvdbId: 765432 };
+    const fake = new FakePipeline();
+    const sources = { ...pipelineSources };
+    before(() => fake.start());
+    after(() => fake.stop());
+    beforeEach(() => {
+      fake.reset();
+      pipelineSources.config = () => null;
+      resetPipelineCapabilities();
+    });
+    afterEach(() => {
+      Object.assign(pipelineSources, sources);
+      resetPipelineCapabilities();
+    });
+
+    const rows = () => datasource.query('select * from media_fanout_intent');
+
+    /** The demo user, whose copy of the show is in the ledger under a request. */
+    async function withRequestedCopy() {
+      const demo = await loginAs('demo@seerr.dev', 'test1234');
+      const { owner } = (
+        await demo.get(
+          `/request/fanout/status?mediaType=tv&tvdbId=${SHOW.tvdbId}`
         )
-      ).length,
-      1
-    );
+      ).body;
+      await datasource.query(
+        `insert into media_fanout_intent
+        (requestId, mediaType, app, tvdbId, owner, source, status)
+        values(?, ?, ?, ?, ?, ?, ?)`,
+        [1234, 'tv', 'sonarr', SHOW.tvdbId, owner, 'request', 'fulfilled']
+      );
+      return { demo, owner };
+    }
+
+    it('updates an existing request-backed row instead of duplicating it', async () => {
+      const { demo, owner } = await withRequestedCopy();
+      // A friend has every episode too, so this isn't the last copy of any.
+      pipelineSources.config = () => ({
+        url: fake.url,
+        key: READ_KEY,
+        controlKey: CONTROL_KEY,
+      });
+      fake.on(`GET /api/libraries/tv/${SHOW.tmdbId}`, [
+        200,
+        {
+          copies: 2,
+          libraries: [owner, 'friend'].map((name) => ({
+            owner: name,
+            has: true,
+            state: 'none',
+            canRemove: true,
+            onlyHere: 0,
+          })),
+        },
+      ]);
+      const removal = await demo.post('/request/fanout').send(SHOW);
+      assert.strictEqual(removal.status, 200, JSON.stringify(removal.body));
+      assert.strictEqual(removal.body.status, 'remove_pending');
+      assert.strictEqual((await rows()).length, 1);
+    });
+
+    it("leaves the row alone when the pipeline can't say which episodes only that library has", async () => {
+      const { demo } = await withRequestedCopy();
+      const was = await rows();
+      assert.strictEqual(was.length, 1);
+      const removal = await demo.post('/request/fanout').send(SHOW);
+      assert.strictEqual(removal.status, 409, JSON.stringify(removal.body));
+      assert.match(removal.body.message, /Couldn't check which episodes/);
+      assert.deepStrictEqual(await rows(), was);
+    });
   });
 
   it('resolves the selected requester plain movie override without exposing it to regular users', async () => {
