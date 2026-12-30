@@ -280,9 +280,17 @@ const RequestCard = ({ request, onTitleData }: RequestCardProps) => {
   };
 
   const deleteRequest = async () => {
-    await axios.delete(`/api/v1/request/${request.id}`);
-    mutate('/api/v1/request?filter=all&take=10&sort=modified&skip=0');
-    mutate('/api/v1/request/count');
+    try {
+      await axios.delete(`/api/v1/request/${request.id}`);
+      mutate('/api/v1/request?filter=all&take=10&sort=modified&skip=0');
+      mutate('/api/v1/request/count');
+    } catch (e) {
+      addToast(
+        (axios.isAxiosError(e) && e.response?.data?.message) ||
+          intl.formatMessage(messages.failedmodify),
+        { autoDismiss: true, appearance: 'error' }
+      );
+    }
   };
 
   const retryRequest = async () => {

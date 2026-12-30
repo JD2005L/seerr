@@ -46,6 +46,7 @@ import {
 } from '@server/lib/ownDestination'; // Levac fork
 import { Permission } from '@server/lib/permissions';
 import { PipelineError } from '@server/lib/pipelineClient'; // Levac fork
+import { handOverRequest } from '@server/lib/pipelineControl'; // Levac fork
 import { stuckRequestIds } from '@server/lib/pipelineStatus'; // Levac fork
 import { getSettings } from '@server/lib/settings';
 import { maySeeTitle, toggleLibrary } from '@server/lib/titleLibraries'; // Levac fork
@@ -934,6 +935,20 @@ requestRoutes.delete('/:requestId', async (req, res, next) => {
   const requestId = Number(req.params.requestId);
 
   try {
+    // Levac fork: a download somebody else waits for becomes theirs. Before any
+    // lock, since the pipeline ends by deleting the request here. It does that
+    // with the API key, and what comes with that key is always a plain delete.
+    if (
+      req.user?.hasPermission(Permission.MANAGE_REQUESTS) &&
+      req.header('X-API-Key') !== getSettings().main.apiKey
+    ) {
+      const request = await requestRepository.findOne({
+        where: { id: requestId },
+      });
+      if (request && (await handOverRequest(req.user, request)))
+        return res.status(204).send();
+    }
+
     return await requestLock.dispatch(requestKey(requestId), async () => {
       const request = await requestRepository.findOneOrFail({
         where: { id: requestId },
@@ -965,6 +980,8 @@ requestRoutes.delete('/:requestId', async (req, res, next) => {
       return res.status(204).send();
     });
   } catch (e) {
+    if (e instanceof PipelineError)
+      return next({ status: e.status, message: e.message });
     logger.error('Something went wrong deleting a request.', {
       label: 'API',
       errorMessage: e.message,

@@ -341,5 +341,12 @@ export function setupPipeline() {
       if (user) call.set('x-test-user', String(user.id));
       return body ? call.send(body) : call;
     },
+    /** [apiKey]: as the pipeline itself does it. */
+    del: (user: User, url: string, apiKey?: string) => {
+      const call = request(app)
+        .delete(`/api/v1${url}`)
+        .set('x-test-user', String(user.id));
+      return apiKey ? call.set('X-API-Key', apiKey) : call;
+    },
   };
 }

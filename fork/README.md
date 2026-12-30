@@ -102,7 +102,14 @@ build), and the `watchtower` container (it only watched Seerr).
   requests. While the pipeline's `GIVE_DOWNLOADS` is off, a download somebody
   else waits for can't be cancelled by the one who has it (its `cancelHeld`
   takes the button away). An admin's Delete Request
-  on the website doesn't touch the seedbox; Cancel does. Code:
+  on the website goes through the pipeline's cancel when somebody else still
+  waits for the same movie or season, so a running download becomes theirs
+  (`handOverRequest` in `server/lib/pipelineControl.ts`). If the pipeline says
+  it can't be moved or is too late, or `GIVE_DOWNLOADS` is off, and whenever
+  nobody else waits, it is a plain delete that doesn't touch the seedbox. If
+  the pipeline stops part way or doesn't answer, the request stays and the page
+  says to try again. A delete sent with the API key is always plain: that is
+  how the pipeline ends its own cancel. Code:
   `server/lib/joinedRequest.ts`, `MediaRequest.request()`,
   `MediaRequestSubscriber`, `server/routes/request.ts`.
 - **New people set up automatically.** On startup, every 15 minutes and
