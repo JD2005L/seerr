@@ -20,6 +20,7 @@ import {
   headline,
   isLive,
   librariesLine,
+  libraryState,
   noteTone,
   removalText,
   requestLabel,
@@ -94,6 +95,7 @@ const library = (
   canRemove: true,
   canDelete: true,
   lastCopy: false,
+  onlyHere: 0,
   why: null,
   help: null,
   canAskAi: false,
@@ -423,5 +425,31 @@ describe('libraries', () => {
       removalText({ ...sam, lastCopy: true }, [sam]),
       "Deletes it from Sam's library. It's the only copy, so its files are deleted too."
     );
+  });
+
+  it('says how many episodes go for good', () => {
+    const sam = library('Sam', { lastCopy: true, onlyHere: 12 });
+    assert.equal(
+      removalText(sam, [sam, library('Robin')]),
+      "Deletes it from Sam's library. 12 episodes are only there, so they are deleted for good."
+    );
+    assert.equal(
+      removalText({ ...mine, lastCopy: true, onlyHere: 1 }, [mine]),
+      'Deletes it from your library. 1 episode is only there, so it is deleted for good.'
+    );
+  });
+
+  it("says why a show can't be taken out while they can't be counted", () => {
+    const why = "Couldn't check.";
+    assert.deepEqual(libraryState(library('Sam', { onlyHere: null, why })), {
+      text: `In library. ${why}`,
+      tone: 'amber',
+    });
+    // Somebody else's: nothing is said about it.
+    assert.equal(
+      libraryState(library('Sam', { onlyHere: null })).text,
+      'In library'
+    );
+    assert.equal(libraryState(library('Sam', { why })).text, 'In library');
   });
 });

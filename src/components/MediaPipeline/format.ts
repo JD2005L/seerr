@@ -435,6 +435,13 @@ export function removalText(
   all: TitleLibrary[]
 ): string {
   const name = libraryName(library);
+  const { onlyHere } = library;
+  if (library.lastCopy && onlyHere)
+    return `Deletes it from ${name}. ${
+      onlyHere === 1
+        ? '1 episode is only there, so it is'
+        : `${onlyHere} episodes are only there, so they are`
+    } deleted for good.`;
   if (library.lastCopy)
     return `Deletes it from ${name}. It's the only copy, so its files are deleted too.`;
   const keepers = all.filter(
@@ -456,7 +463,10 @@ export function libraryState(l: TitleLibrary): { text: string; tone: Tone } {
         tone: 'red',
       };
   }
-  return l.has
-    ? { text: 'In library', tone: 'green' }
-    : { text: l.why ?? 'Not there', tone: 'plain' };
+  if (l.has)
+    // Neither button shows then, so say why.
+    return l.onlyHere === null && l.why
+      ? { text: `In library. ${l.why}`, tone: 'amber' }
+      : { text: 'In library', tone: 'green' };
+  return { text: l.why ?? 'Not there', tone: 'plain' };
 }

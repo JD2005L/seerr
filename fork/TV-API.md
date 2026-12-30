@@ -111,7 +111,7 @@ was away.
 | Cancel | `POST /pipeline/requests/{id}/cancel` | requester or manager |
 | Libraries index | `GET /pipeline/libraries` (new) | signed in; the libraries they can see |
 | One title's libraries | `GET /pipeline/title/{type}/{tmdbId}/libraries` | signed in; the libraries they can see |
-| Add, remove | `POST` the same `{"want": "add" or "remove", "owners"?}` | their own library; any for a manager. To add, the title must be in a library they can see. Never removes the last copy |
+| Add, remove | `POST` the same `{"want": "add" or "remove", "owners"?}` | their own library; any for a manager. To add, the title must be in a library they can see. Never removes the last copy, nor a show whose `onlyHere` is null |
 | Follow | `GET`, `POST /pipeline/title/tv/{tmdbId}/follow` `{"follow": true}` | owner of a library the show is in, or a manager |
 | Delete a title | `POST /pipeline/title/{type}/{tmdbId}/delete` `{"whole", "owner"?}` | their own copy; any for a manager. The last copy: managers, and for their own library the owners `levac-deletes.json` names |
 | Delete status | `GET` the same (new) | that library's owner, or a manager |
@@ -150,8 +150,20 @@ is never read. Unknown query parameters are a 400.
 - **Libraries index**: `{titles: [{type, tmdb, owners, follow}]}`, with only the
   libraries they can see, and `follow` null unless the show is in theirs.
 - **One title's libraries**: `{libraries, job}`. Each has `mine`, `has`,
-  `state`, `canAdd`, `canRemove`, `canDelete` and `lastCopy`. **Add, remove**:
-  `{results: [{owner, error}]}`; a 200 can hold an error for one library.
+  `state`, `canAdd`, `canRemove`, `canDelete`, `lastCopy` and `onlyHere`. **Add,
+  remove**: `{results: [{owner, error}]}`; a 200 can hold an error for one
+  library.
+  - `lastCopy`: deleting it there deletes files for good. True when no other
+    library keeps the title, and for a show also when some of its episodes are
+    only in that library, although others have the rest.
+  - `onlyHere`: how many of a show's episodes only that library has, to say in
+    the warning. 0 when there are none and for a movie. `null` when it couldn't
+    be checked: `canRemove` and `canDelete` are false then, `why` says so, and
+    removing or deleting anyway is refused. Also `null`, like `why`, for a
+    library that isn't theirs, unless they are a manager.
+  - Removing a show from several libraries in one call takes it out of the first
+    one only; the next has an error, because the two may hold each other's
+    episodes. Ask again once the first is gone.
 - **IMDb scores**: `{available, scores}`, with
   `{"tv:1396": {imdbId, rating, votes}, "movie:603": null}` in `scores`.
   - `null`: IMDb has no score for it. A title that isn't in `scores` couldn't be
@@ -161,8 +173,10 @@ is never read. Unknown query parameters are a 400.
   - Anything in `titles` but `tv:` or `movie:` and a number is a 400, as is a
     61st title.
 - **Delete** wants `whole`: whether the person was told the files go for good
-  (`lastCopy`). 409 means that changed since, or that the title is being copied
-  or taken out right now, and nothing was deleted. The answer (202) is the job.
+  (`lastCopy`; for a show that includes episodes only that library has). 409
+  means that changed since, or that the title is being copied or taken out right
+  now, and nothing was deleted. 503: who has what couldn't be checked, nothing
+  was deleted either. The answer (202) is the job.
   Show the button by `canDelete`: it follows the same rule, last copy
   included, so don't work it out from `lastCopy` or from who is a manager.
   **Status**: `{job}`, null when nothing is being deleted.

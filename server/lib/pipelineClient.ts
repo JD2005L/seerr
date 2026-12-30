@@ -218,6 +218,11 @@ export interface RawTitleLibrary {
   canAdd?: boolean;
   canRemove?: boolean;
   why?: string | null;
+  /**
+   * Episodes only this library holds; 0 for movies. Null when that couldn't be
+   * checked, and left out by a pipeline from before it.
+   */
+  onlyHere?: number | null;
 }
 
 export interface RawTitleLibraries {
@@ -365,7 +370,8 @@ export const pipelineClient = {
     }),
 
   /**
-   * [whole]: the person was told it's the last copy and its files go for good.
+   * [whole]: the person was told that files go for good, because no other
+   * library has the title or some of its episodes are only in this one.
    * If that isn't so, a 409 says why and nothing is deleted.
    */
   deleteTitle: (

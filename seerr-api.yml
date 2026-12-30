@@ -7161,6 +7161,31 @@ paths:
       responses:
         '200':
           description: The libraries the caller can see and what they may change
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  libraries:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        owner: { type: string }
+                        has: { type: boolean }
+                        canAdd: { type: boolean }
+                        canRemove: { type: boolean }
+                        canDelete: { type: boolean }
+                        lastCopy:
+                          type: boolean
+                          description: Deleting it deletes files for good. No other library keeps the title, or some of a show's episodes are only in this one.
+                        onlyHere:
+                          type: integer
+                          nullable: true
+                          description: How many of a show's episodes only this library has; 0 for a movie. Null when that couldn't be checked (it can't be taken out or deleted then), or when the library isn't the caller's to change.
+                  job:
+                    type: object
+                    nullable: true
         '400':
           description: Invalid input
         '403':
@@ -7174,8 +7199,10 @@ paths:
     post:
       summary: Copy a title into libraries, or take it out
       description: >-
-        Taking out never touches the last copy. That one only goes through the
-        title's delete endpoint.
+        Taking out never touches the last copy, which for a show includes one
+        with episodes no other library has. That one only goes through the
+        title's delete endpoint. A show leaves one library at a time: when
+        several are named, the ones after the first are refused.
       tags: [request]
       parameters:
         - in: path
@@ -7266,7 +7293,7 @@ paths:
               properties:
                 whole:
                   type: boolean
-                  description: Whether the caller agreed to the files being deleted for good
+                  description: Whether the caller agreed to files being deleted for good, as lastCopy says. A mismatch is a 409 and nothing is deleted.
                 owner: { type: string }
       security:
         - cookieAuth: []

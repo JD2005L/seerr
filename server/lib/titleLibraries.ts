@@ -5,6 +5,8 @@
 //   copy, take out your own library, or anyone's with MANAGE_REQUESTS; to copy
 //                  a title in, it has to be in a library you can see; the last
 //                  copy is never taken out, only deleted
+//   last copy      no other library keeps the title, or some of a show's
+//                  episodes are only in this one (lossOf)
 //   delete         the same libraries, but the last copy (its files go for
 //                  good) only with MANAGE_REQUESTS, or your own when
 //                  levac-deletes.json names you (levacDeletes.ts)
@@ -66,7 +68,15 @@ type LedgerRow = Ledger['owners'][number];
 
 type Line = Pick<
   TitleLibrary,
-  'owner' | 'label' | 'has' | 'state' | 'note' | 'canAdd' | 'canRemove' | 'why'
+  | 'owner'
+  | 'label'
+  | 'has'
+  | 'state'
+  | 'note'
+  | 'canAdd'
+  | 'canRemove'
+  | 'why'
+  | 'onlyHere'
 >;
 
 // One change to a title's copies at a time, so two people can't each delete
@@ -76,6 +86,10 @@ const lockKey = (type: MediaType, tmdbId: number) => `${type}:${tmdbId}`;
 
 const SETTLING_MS = 10 * 60_000;
 const ONLY_COPY = "It's the only copy on Plex.";
+const CANT_CHECK_EPISODES =
+  "Couldn't check which episodes only this library has, so it can't be taken out or deleted. Try again in a moment.";
+const OTHER_LEAVING =
+  "Another library's copy is being taken out right now, so this one has to stay. Try again in a few minutes.";
 const NOBODY: ReadonlySet<string> = new Set();
 
 // ---------------------------------------------------------------- reading
@@ -84,6 +98,14 @@ interface Holding {
   lines: Line[];
   /** False when the list doesn't add up: more, or fewer, copies than it names. */
   complete: boolean;
+}
+
+/** Episodes only this library has, or null when the pipeline doesn't say. */
+function onlyHereOf(type: MediaType, has: boolean, value: unknown) {
+  if (type !== MediaType.TV || !has) return 0;
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+    ? value
+    : null;
 }
 
 async function pipelineLines(
@@ -109,6 +131,7 @@ async function pipelineLines(
         canAdd: !!l.canAdd,
         canRemove: !!l.canRemove,
         why: plainText(l.why),
+        onlyHere: onlyHereOf(type, l.has === true, l.onlyHere),
       })
     );
   return { lines, complete: res.copies === lines.filter((l) => l.has).length };
@@ -181,6 +204,8 @@ async function ownLines(
           : has && holders.size <= 1
             ? ONLY_COPY
             : null,
+        // Plex's index has titles, not episodes.
+        onlyHere: onlyHereOf(type, has, null),
       };
     });
 }
@@ -221,6 +246,55 @@ const keepers = (
     (l) =>
       l.has && l.owner !== owner && l.state !== 'removing' && !gone.has(l.owner)
   );
+
+interface Loss {
+  /** Files go for good with this copy. */
+  last: boolean;
+  /** Why that can't be told right now, or null: then nothing may be taken out or deleted. */
+  unsure: string | null;
+  /** What makes it the last copy, or null. */
+  why: string | null;
+}
+
+/**
+ * What goes for good when a library loses its copy. The one rule for the list,
+ * for taking out and for deleting: it's the last copy when no other library
+ * keeps the title, or when some of a show's episodes are only in this one.
+ */
+function lossOf(
+  type: MediaType,
+  lines: Line[],
+  owner: string,
+  gone: ReadonlySet<string> = NOBODY
+): Loss {
+  const kept = keepers(lines, owner, gone).length > 0;
+  const only =
+    type === MediaType.TV
+      ? (lines.find((l) => l.owner === owner)?.onlyHere ?? null)
+      : 0;
+  const leaving = lines.some(
+    (l) =>
+      l.has &&
+      l.owner !== owner &&
+      (l.state === 'removing' || gone.has(l.owner))
+  );
+  return {
+    last: !kept || !!only,
+    unsure:
+      only === null
+        ? CANT_CHECK_EPISODES
+        : // Episodes it shares with a copy on its way out aren't counted in
+          // onlyHere, yet it may be the only one with them in a minute.
+          type === MediaType.TV && kept && leaving
+          ? OTHER_LEAVING
+          : null,
+    why: !kept
+      ? ONLY_COPY
+      : only
+        ? `Only this library has ${only} of its episodes.`
+        : null,
+  };
+}
 
 const heldWhereVisible = (lines: Line[], access: LibraryAccess | null) =>
   lines.some((l) => l.has && canSee(access, l.owner));
@@ -265,6 +339,7 @@ async function linesFor(
 
 function viewFor(
   user: User,
+  type: MediaType,
   access: LibraryAccess | null,
   can: ReadonlySet<PipelineAction>,
   ledger: Ledger,
@@ -289,7 +364,9 @@ function viewFor(
       .map((l) => {
         const mine = l.owner === self;
         const theirs = manager || mine;
-        const lastCopy = l.has && keepers(lines, l.owner, gone).length === 0;
+        const loss = l.has ? lossOf(type, lines, l.owner, gone) : null;
+        const lastCopy = !!loss?.last;
+        const unsure = loss?.unsure ?? null;
         const row = theirs
           ? ledger.owners.find((o) => o.owner === l.owner)
           : undefined;
@@ -298,16 +375,18 @@ function viewFor(
           ...l,
           mine,
           note: theirs ? l.note : null,
-          why: theirs ? (l.why ?? (lastCopy ? ONLY_COPY : null)) : null,
+          why: theirs ? (unsure ?? l.why ?? loss?.why ?? null) : null,
           canAdd: theirs && l.canAdd && (manager || visible),
-          canRemove: theirs && l.canRemove && !lastCopy && !deleting,
+          canRemove: theirs && l.canRemove && !lastCopy && !unsure && !deleting,
           canDelete:
             l.has &&
             !moving &&
+            !unsure &&
             can.has('delete') &&
             can.has('libraries') &&
             mayDelete(user, l.owner, lastCopy),
           lastCopy: theirs && lastCopy,
+          onlyHere: theirs ? l.onlyHere : null,
           help: helpFor(row),
           canAskAi:
             (stage === 'failed' || stage === 'slow') && !helpIsOpen(row?.help),
@@ -334,7 +413,7 @@ export async function titleLibraries(
   const job = can.has('delete')
     ? toJob(await pipelineClient.deleteJob(type, tmdbId).catch(() => null))
     : null;
-  return viewFor(user, access, can, ledger, lines, job);
+  return viewFor(user, type, access, can, ledger, lines, job);
 }
 
 /** For POST /request/fanout: a title can only be copied from a library the person can see. */
@@ -374,6 +453,7 @@ function targetOwner(user: User, requested?: string): string {
   return owner;
 }
 
+const MANAGERS_ONLY = 'Only someone who manages requests can do that.';
 const OTHER_DELETE =
   "Another library's copy is being deleted right now. Try again in a few minutes.";
 const CANT_CHECK =
@@ -408,28 +488,35 @@ async function removalsOnHold(
   }
 }
 
+/** How a refusal starts: [sole] when no other library has the title at all. */
+const lossText = (
+  { why }: Loss,
+  sole = "It's the only copy, so its files would be deleted for good."
+) =>
+  why === ONLY_COPY ? sole : `${why} Those files would be deleted for good.`;
+
 /**
  * Taking out never touches the last copy, whoever asks. That is deleteTitle's,
  * which wants somebody who may (mayDelete) and was told that the files go.
  */
 function refuseLastCopy(
   user: User,
+  type: MediaType,
   lines: Line[],
   owner: string,
   gone: ReadonlySet<string> = NOBODY
 ): void {
   if (!lines.some((l) => l.owner === owner && l.has))
     throw new PipelineError(409, "It isn't in that library.");
-  if (keepers(lines, owner, gone).length) return;
+  const loss = lossOf(type, lines, owner, gone);
+  if (loss.unsure) throw new PipelineError(409, loss.unsure);
+  if (!loss.last) return;
   throw mayDelete(user, owner, true)
     ? new PipelineError(
         409,
-        "It's the only copy, so its files would go too. Delete it instead if that's what you want."
+        `${lossText(loss, "It's the only copy, so its files would go too.")} Delete it instead if that's what you want.`
       )
-    : new PipelineError(
-        403,
-        "It's the only copy, so its files would be deleted for good. Only someone who manages requests can do that."
-      );
+    : new PipelineError(403, `${lossText(loss)} ${MANAGERS_ONLY}`);
 }
 
 export interface LibraryChange {
@@ -462,7 +549,8 @@ export async function changeLibraries(
       throw new PipelineError(403, "It isn't in a library you can see.");
     const onHold =
       want === 'remove' ? await removalsOnHold(type, tmdbId, complete) : null;
-    // Taken out by this call; [lines] is from before it.
+    // Taken out by this call; [lines] is from before it. After one of a show's
+    // copies, lossOf refuses the next: the two may keep each other's episodes.
     const gone = new Set<string>();
     const results: LibraryChange[] = [];
     for (const owner of owners) {
@@ -470,7 +558,7 @@ export async function changeLibraries(
       try {
         if (want === 'remove') {
           if (onHold) throw new PipelineError(409, onHold);
-          refuseLastCopy(user, lines, owner, gone);
+          refuseLastCopy(user, type, lines, owner, gone);
           gone.add(owner);
         }
         if (can.has('libraries'))
@@ -570,7 +658,7 @@ export async function toggleLibrary(
         const { lines, complete } = await linesFor(type, known, true, tvdbId);
         const onHold = await removalsOnHold(type, known, complete);
         if (onHold) throw new PipelineError(409, onHold);
-        refuseLastCopy(user, lines, owner);
+        refuseLastCopy(user, type, lines, owner);
       }
       // The direction just checked, so it can't come out the other way there.
       return toggleFanout(user, requested, type, tmdbId, tvdbId, wants);
@@ -579,9 +667,10 @@ export async function toggleLibrary(
 }
 
 /**
- * Deletes one library's copy. Who else keeps it is read from Plex at this
- * moment: [whole] is what the person was told and agreed to, and if that is no
- * longer true, or can't be read, nothing is deleted.
+ * Deletes one library's copy. Who else keeps it, and which of a show's
+ * episodes only this one has, is read at this moment: [whole] is what the
+ * person was told and agreed to, and if that is no longer true, or can't be
+ * read, nothing is deleted.
  */
 export async function deleteTitle(
   user: User,
@@ -611,12 +700,15 @@ export async function deleteTitle(
       throw new PipelineError(409, OTHER_DELETE);
     if (!lines.some((l) => l.has && l.owner === owner))
       throw new PipelineError(409, "It isn't in that library any more.");
-    const last = !keepers(lines, owner).length;
-    if (!mayDelete(user, owner, last))
+    const loss = lossOf(type, lines, owner);
+    if (loss.unsure)
       throw new PipelineError(
-        403,
-        "It's the only copy, so its files would be deleted for good. Only someone who manages requests can do that."
+        loss.unsure === CANT_CHECK_EPISODES ? 503 : 409,
+        loss.unsure
       );
+    const { last } = loss;
+    if (!mayDelete(user, owner, last))
+      throw new PipelineError(403, `${lossText(loss)} ${MANAGERS_ONLY}`);
     // Another library may be copying from this one. Pressed twice is fine.
     if (!managesRequests(user) && !running && isMoving(lines))
       throw new PipelineError(
@@ -627,7 +719,7 @@ export async function deleteTitle(
       throw new PipelineError(
         409,
         last
-          ? 'No other library has it any more, so its files would go too. Nothing was deleted: check and try again.'
+          ? `${lossText(loss, 'No other library has it any more, so its files would go too.')} Nothing was deleted: check and try again.`
           : 'Another library has it now. Nothing was deleted: check and try again.'
       );
     logAction(user, last ? 'delete title and files' : 'delete from library', {
