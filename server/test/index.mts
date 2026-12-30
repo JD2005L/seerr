@@ -95,6 +95,12 @@ const stream = run({
 // JUnit report and the coverage still have to finish writing.
 process.exitCode = 1;
 const finished = new Set<string>();
+let failed = false;
+// The summary leaves out suites that fail themselves: a describe() that throws,
+// or one of its hooks. A todo that fails is reported here too, and is fine.
+stream.on('test:fail', ({ todo, skip }) => {
+  if (todo === undefined && skip === undefined) failed = true;
+});
 stream.on('test:summary', ({ file, success }) => {
   // One summary for each file that ran to its end, then one for the whole run.
   if (file !== undefined) {
@@ -107,7 +113,7 @@ stream.on('test:summary', ({ file, success }) => {
     console.error(
       `Test file(s) that stopped before finishing:\n${unfinished.join('\n')}`
     );
-  else if (success) process.exitCode = 0;
+  else if (success && !failed) process.exitCode = 0;
 });
 
 // In CI, write a JUnit report to a file for use by GitHub
