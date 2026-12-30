@@ -245,7 +245,7 @@ build), and the `watchtower` container (it only watched Seerr).
 | Ask for seasons or episodes | the same permission, quota and approval as the Request button |
 | Track / Stop tracking | a request manager, or the owner of the library the show is in |
 | Copy in, take out | their own library; any library for a request manager. Never the last copy |
-| Delete a copy others have too | the library's owner or a request manager |
+| Delete a copy others have all of too | the library's owner or a request manager |
 | Delete the last copy, files and all | a request manager; the library's own owner if `levac-deletes.json` names them |
 | See how a delete is going | the library's owner or a request manager |
 | Download the Levac TV app | anyone signed in |
@@ -256,6 +256,12 @@ build), and the `watchtower` container (it only watched Seerr).
 - A season that still needs approval can only be asked for whole. The pipeline
   starts on single episodes without looking at Seerr's approval, so it is never
   told about a season nobody approved.
+- A copy is the last one when no other library keeps the title, or, for a show,
+  when some of its episodes are only in that library. The Media Pipeline counts
+  those (`onlyHere`). While it can't, or is too old to, nobody can take out or
+  delete a show, and the same goes for shows without the pipeline's `libraries`
+  action. While one library's copy of a show is on its way out, the others stay.
+  Code: `lossOf` in `titleLibraries.ts`.
 - Taking out and deleting read who has the title again at that moment, and
   refuse when that can't be read or another copy is being deleted. A copy on
   its way out doesn't count as one that stays. Taking out always leaves a copy,

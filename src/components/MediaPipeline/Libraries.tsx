@@ -95,6 +95,8 @@ const Libraries = ({
     how: 'remove' | 'delete';
     /** It said that this is the last copy and that the files go for good. */
     whole: boolean;
+    /** It said how many episodes that is. */
+    onlyHere: number | null;
   } | null>(null);
   // What was asked here, per library, to say when it is done; and what was refused.
   const [asking, setAsking] = useState<string[]>([]);
@@ -345,10 +347,11 @@ const Libraries = ({
                     : libraryState(l);
                   // Gone again when it can't be done any more, or when what it
                   // said stopped being true: the other copy went and this
-                  // became the last one, or the other way round.
+                  // became the last one, or it's another number of episodes.
                   const armed =
                     confirm?.owner === l.owner &&
                     confirm.whole === l.lastCopy &&
+                    confirm.onlyHere === l.onlyHere &&
                     (confirm.how === 'remove' ? l.canRemove : l.canDelete)
                       ? confirm
                       : null;
@@ -413,6 +416,7 @@ const Libraries = ({
                                     owner: l.owner,
                                     how: 'remove',
                                     whole: l.lastCopy,
+                                    onlyHere: l.onlyHere,
                                   })
                                 }
                               >
@@ -435,6 +439,7 @@ const Libraries = ({
                                     owner: l.owner,
                                     how: 'delete',
                                     whole: l.lastCopy,
+                                    onlyHere: l.onlyHere,
                                   })
                                 }
                               >
