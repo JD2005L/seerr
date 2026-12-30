@@ -605,6 +605,7 @@
   "components.RequestBlock.decline": "Decline Request",
   "components.RequestBlock.delete": "Delete Request",
   "components.RequestBlock.edit": "Edit Request",
+  "components.RequestBlock.faileddelete": "Something went wrong while deleting the request.",
   "components.RequestBlock.languageprofile": "Language Profile",
   "components.RequestBlock.lastmodifiedby": "Last Modified By",
   "components.RequestBlock.profilechanged": "Quality Profile",

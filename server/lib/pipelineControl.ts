@@ -53,7 +53,7 @@ import {
 } from '@server/lib/pipelineStatus';
 import logger from '@server/logger';
 import { createHash } from 'crypto';
-import { In } from 'typeorm';
+import { In, Not } from 'typeorm';
 
 const LABEL = 'Pipeline Control';
 
@@ -486,6 +486,81 @@ export async function cancelRequest(user: User, id: number) {
     await pipelineClient.cancel(id);
   } finally {
     changed(id);
+  }
+}
+
+/** Whether the pipeline still has something to bring for a request; yes when it can't say. */
+async function stillWaits(request: MediaRequest): Promise<boolean> {
+  const row = await pipelineClient.request(request.id).catch(() => null);
+  if (!row) return true;
+  return !(
+    row.done ||
+    row.declined ||
+    (request.type === MediaType.MOVIE && row.stage === 'library')
+  );
+}
+
+/**
+ * Delete Request for a title somebody else is waiting for too: the pipeline
+ * cancels it, which makes a running download theirs, and deletes the request
+ * here itself. True when it did.
+ *
+ * False when that is not for the pipeline to do: nobody else waits for it, the
+ * pipeline can't be asked, doesn't know the request, or says it can't be moved
+ * or is too late (404, 409: it left everything as it was). A plain delete is
+ * right then: the download goes on, and the others keep their requests.
+ *
+ * Throws when the pipeline stopped part way or didn't answer in time. The
+ * request may be half handed over then, so it stays, to be deleted again.
+ *
+ * Never call this with a request or title lock held: the pipeline deletes the
+ * request through the same route before it answers.
+ */
+export async function handOverRequest(
+  user: User,
+  request: MediaRequest
+): Promise<boolean> {
+  // The pipeline doesn't follow 4K requests.
+  if (request.status !== MediaRequestStatus.APPROVED || request.is4k)
+    return false;
+  const seasons = request.seasons.map((s) => s.seasonNumber);
+  const others = (
+    await getRepository(MediaRequest).find({
+      where: {
+        media: { id: request.media.id },
+        is4k: false,
+        status: MediaRequestStatus.APPROVED,
+        id: Not(request.id),
+      },
+    })
+  ).filter(
+    (r) =>
+      r.type === MediaType.MOVIE ||
+      r.seasons.some((s) => seasons.includes(s.seasonNumber))
+  );
+  if (!others.length || !(await pipelineActions()).has('cancel')) return false;
+  if (!(await Promise.all(others.map(stillWaits))).includes(true)) return false;
+
+  logAction(user, 'delete request, for others to carry on', {
+    requestId: request.id,
+    mediaType: request.type,
+    tmdbId: request.media.tmdbId,
+    requestedBy: request.requestedBy?.id,
+  });
+  try {
+    await pipelineClient.cancel(request.id);
+    return true;
+  } catch (e) {
+    if (e instanceof PipelineError && [404, 409].includes(e.status)) {
+      logger.info(
+        `Request ${request.id} is deleted without a hand-over: ${e.message}`,
+        { label: LABEL }
+      );
+      return false;
+    }
+    throw e;
+  } finally {
+    changed(request.id);
   }
 }
 

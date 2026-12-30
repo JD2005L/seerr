@@ -348,10 +348,18 @@ const RequestItem = ({ request, revalidateList }: RequestItemProps) => {
   };
 
   const deleteRequest = async () => {
-    await axios.delete(`/api/v1/request/${request.id}`);
+    try {
+      await axios.delete(`/api/v1/request/${request.id}`);
 
-    revalidateList();
-    mutate('/api/v1/request/count');
+      revalidateList();
+      mutate('/api/v1/request/count');
+    } catch (e) {
+      addToast(
+        (axios.isAxiosError(e) && e.response?.data?.message) ||
+          intl.formatMessage(messages.failedmodify),
+        { autoDismiss: true, appearance: 'error' }
+      );
+    }
   };
 
   const deleteMediaFile = async () => {
