@@ -71,6 +71,15 @@ for (const [name, value] of Object.entries({
 
 setupTestDb();
 
+/** Real time for the database and whatever waits on it: Date and setTimeout are mocked. */
+async function until(what: () => boolean | Promise<boolean>) {
+  const end = performance.now() + 10_000;
+  while (!(await what())) {
+    assert.ok(performance.now() < end, 'never happened');
+    await new Promise((ok) => setImmediate(ok));
+  }
+}
+
 describe('available notice', () => {
   const settings = getSettings();
   const saved = {
@@ -233,7 +242,13 @@ describe('available notice', () => {
       })
     );
     // autoapprovalNotification isn't awaited by the save.
-    await new Promise((ok) => setImmediate(ok));
+    if (status === MediaRequestStatus.APPROVED)
+      await until(() =>
+        sent.mock.calls.some((c) => {
+          const { event, request } = c.arguments[1] as NotificationPayload;
+          return request?.id === made.id && !/Request Now/.test(event ?? '');
+        })
+      );
     return made;
   }
 
@@ -680,12 +695,6 @@ describe('available notice', () => {
       errors.mock.restore();
     });
 
-    /** Real time for the database and whatever waits on it. */
-    async function until(what: () => boolean) {
-      for (let i = 0; i < 5000 && !what(); i++)
-        await new Promise((ok) => setImmediate(ok));
-      assert.ok(what(), 'never happened');
-    }
     /** Long enough for something that woke up late to do its harm. */
     async function quiet() {
       for (let i = 0; i < 200; i++) await new Promise((ok) => setImmediate(ok));
@@ -939,7 +948,12 @@ describe('available notice', () => {
       const other = datasource.createQueryRunner();
       await other.startTransaction();
       const check = minute();
-      await until(() => movie.mock.callCount() === 1);
+      await until(async () => {
+        const claimed: unknown[] = await datasource.query(
+          `select request_id from request_available_notice where request_id = ${request.id}`
+        );
+        return claimed.length > 0;
+      });
       await quiet();
       await other.commitTransaction();
       assert.deepEqual(available(), []);
