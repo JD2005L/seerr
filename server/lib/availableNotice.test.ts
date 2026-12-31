@@ -969,6 +969,21 @@ describe('available notice', () => {
     });
   });
 
+  it("doesn't call a request declined that was completed right away", async () => {
+    const media = await title(MediaType.MOVIE, 52, MediaStatus.AVAILABLE);
+    const request = await ask(media, people.robin);
+    sent.mock.resetCalls();
+    request.status = MediaRequestStatus.APPROVED;
+    const message = request.notifyApprovedOrDeclined(true);
+    request.status = MediaRequestStatus.COMPLETED;
+    await message;
+    await until(() => sent.mock.callCount() === 1);
+    assert.equal(
+      (sent.mock.calls[0].arguments as unknown[])[0],
+      Notification.MEDIA_AUTO_APPROVED
+    );
+  });
+
   it('leaves the original messages alone without a pipeline', async () => {
     pipelineSources.config = () => null;
     const has = await title(MediaType.MOVIE, 51, MediaStatus.AVAILABLE);

@@ -680,9 +680,12 @@ export class MediaRequest {
    */
   @AfterUpdate()
   public async notifyApprovedOrDeclined(autoApproved = false): Promise<void> {
+    // Levac fork: as it is now. A new request isn't waited for here, and may be
+    // completed before the title is read; that isn't a decline.
+    const { status } = this;
     if (
-      this.status === MediaRequestStatus.APPROVED ||
-      this.status === MediaRequestStatus.DECLINED
+      status === MediaRequestStatus.APPROVED ||
+      status === MediaRequestStatus.DECLINED
     ) {
       const mediaRepository = getRepository(Media);
       const media = await mediaRepository.findOne({
@@ -700,7 +703,7 @@ export class MediaRequest {
       // Levac fork: with the Media Pipeline, somebody else having it isn't
       // available to them yet. server/lib/availableNotice.ts tells them then.
       if (
-        this.status === MediaRequestStatus.APPROVED &&
+        status === MediaRequestStatus.APPROVED &&
         media[this.is4k ? 'status4k' : 'status'] === MediaStatus.AVAILABLE &&
         !pipelineSources.config()
       ) {
@@ -719,7 +722,7 @@ export class MediaRequest {
       MediaRequest.sendNotification(
         this,
         media,
-        this.status === MediaRequestStatus.APPROVED
+        status === MediaRequestStatus.APPROVED
           ? autoApproved
             ? Notification.MEDIA_AUTO_APPROVED
             : Notification.MEDIA_APPROVED
@@ -727,7 +730,7 @@ export class MediaRequest {
       );
 
       if (
-        this.status === MediaRequestStatus.APPROVED &&
+        status === MediaRequestStatus.APPROVED &&
         autoApproved &&
         this.isAutoRequest
       ) {
