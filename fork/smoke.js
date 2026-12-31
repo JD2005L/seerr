@@ -41,6 +41,13 @@ const read = (q) => call('/api/v1/request/fanout/status?' + q);
   )
     fail('wrong candidate identity: ' + JSON.stringify(status.data));
 
+  // A page drawn by Next.js, not only the API: a mismatch between the build and
+  // the Next.js in the image shows up here.
+  const page = await fetch(base + '/login');
+  const html = await page.text();
+  if (page.status !== 200 || !html.includes('__NEXT_DATA__'))
+    fail('login page not rendered: ' + page.status);
+
   // Our public/ files (Levac TV branding) must be the ones served: until
   // 2026-11-10 the image took public/ from upstream and nothing noticed.
   if (!process.env.EXPECT_LOGO_SHA) fail('bundle has no public/ files');

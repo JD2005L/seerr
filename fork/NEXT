@@ -1,0 +1,9 @@
+# A Next.js newer than the one in the upstream release image, for security fixes
+# upstream hasn't released yet. build.sh puts this Next.js in the bundle and the
+# Dockerfile swaps it in. It counts only for this exact package.json and
+# pnpm-lock.yaml on this exact upstream release; anything else stops the build.
+# Delete this file once upstream's release has this version or a newer one.
+NEXT_VERSION=16.4.6
+NEXT_FOR=v3.5.2
+NEXT_PACKAGE_JSON=eda46e34a6fc29fed208edd3f38e26f38d3aa8d0
+NEXT_LOCKFILE=6796fcb528ffa08f5444de2bb0887845d8afb3f5
