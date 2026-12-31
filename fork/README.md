@@ -367,6 +367,18 @@ Needed when the updater reports a conflict. On CT320 as admin, in
    the release (the image reuses upstream's `node_modules`).
 5. `git push origin levac`.
 
+### A newer Next.js than upstream's
+
+`fork/NEXT` names a Next.js with security fixes that upstream's release doesn't
+have yet. `build.sh` then puts it in the bundle and the Dockerfile swaps it in
+over upstream's, with `@next/env`. Only Next.js may differ: the file holds the
+exact `package.json` and `pnpm-lock.yaml` it was checked with, and the release
+they are for. To change it, check that the new version's `dependencies` (other
+than `@next/env`) are the same, update those lines (`git hash-object FILE`),
+and keep everything else in the lockfile as upstream has it. When a new
+upstream release conflicts on these two files or stops the build, take
+upstream's and delete `fork/NEXT`, if theirs is at least as new.
+
 ## Build and deploy
 
 The checkout is owned by `admin`; Node 22 lives in `~/.local/node22`.
