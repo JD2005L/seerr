@@ -258,6 +258,23 @@ async function forget(
   );
 }
 
+/**
+ * Seasons of the show with an episode in the ledger for [library], whatever
+ * became of it. Throws when that can't be read.
+ */
+export async function seasonsDeleted(
+  library: string,
+  { tmdbId = null, tvdbId = null }: Show
+): Promise<number[]> {
+  await ensureEpisodeRemovalTable();
+  const rows: { season: number }[] = await fanoutQuery(
+    `select distinct season from media_episode_removal
+    where owner = ? and (tmdbId = ? or tvdbId = ?)`,
+    [library, tmdbId, tvdbId]
+  );
+  return rows.map((row) => row.season);
+}
+
 /** The whole show is copied into this library again, whatever was deleted from it. */
 export async function showCopiedAgain(
   owner: string,
@@ -273,7 +290,7 @@ export async function showCopiedAgain(
 
 /** The library a request goes to: its folder's, or else the requester's own. */
 export const requestLibrary = (
-  request: Pick<MediaRequest, 'rootFolder' | 'requestedBy'>
+  request: Partial<Pick<MediaRequest, 'rootFolder' | 'requestedBy'>>
 ) => ownerFromPath(request.rootFolder) ?? currentOwner(request.requestedBy);
 
 /**

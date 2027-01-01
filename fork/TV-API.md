@@ -213,11 +213,11 @@ is never read. Unknown query parameters are a 400.
     on its way out of any library. 503: what would go couldn't be checked, or
     the answer was about something else. Nothing was deleted either way.
   - 404 until the pipeline offers `deleteEpisodes`: don't show the buttons.
-  - A deleted episode stays marked as deleted from that library until its owner
-    asks for it again, by request, by episode or by copying the whole show in. A
-    request their watchlist makes by itself isn't them asking. When an earlier
-    request covers the season, `POST /request` can refuse it: ask through
-    **Episodes** below, which takes whole seasons too.
+  - A deleted episode stays away from that library until its owner asks for it
+    again, by request, by episode or by copying the whole show in. Their
+    watchlist doesn't ask for its season again. When an earlier request covers
+    the season, `POST /request` can refuse it: ask through **Episodes** below,
+    which takes whole seasons too.
 - While an episode of a show is on its way out of a library, or couldn't be
   taken out, nobody's copy of that show can be removed or deleted: `canRemove`
   and `canDelete` are false, `why` says so, and trying anyway is a 409.

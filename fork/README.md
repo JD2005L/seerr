@@ -69,8 +69,14 @@ build), and the `watchtower` container (it only watched Seerr).
     deletes none either.
   - A request the watchlist sync makes by itself (`isAutoRequest`) deletes no
     rows, and neither does approving or moving it: nobody asked. Seasons a
-    person adds to it do count. The rows don't stop that request: once it is
-    approved, its seasons go to Sonarr like any other's.
+    person adds to it do count.
+  - Such a request leaves out every season with a row, whatever its status, for
+    the library it would go to. With no season left it isn't made, and nothing
+    is saved, so a later sync makes it once the rows are gone. When the rows
+    can't be read it isn't made either: that is logged, the rest of the sync
+    goes on, and the next sync tries again.
+  - A request that was already waiting when an episode was deleted isn't
+    changed. Once it is approved, all its seasons go to Sonarr.
   - `POST /request/fanout` with `present` always counts as copying the show in,
     also when it is sent right before `absent` to enter a copy in the ledger.
   - To go back to a version without this, empty `media_episode_removal` as well

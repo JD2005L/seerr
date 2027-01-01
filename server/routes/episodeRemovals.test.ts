@@ -1,5 +1,6 @@
 // The ledger of episodes deleted from one library (server/lib/episodeRemovals.ts):
 // what request managers write in it, and what takes an episode out of it again.
+import PlexTvAPI from '@server/api/plextv';
 import TheMovieDb from '@server/api/themoviedb';
 import type { TmdbTvDetails } from '@server/api/themoviedb/interfaces';
 import {
@@ -8,10 +9,11 @@ import {
   MediaType,
 } from '@server/constants/media';
 import datasource, { getRepository } from '@server/datasource';
-import type Media from '@server/entity/Media';
+import Media from '@server/entity/Media';
 import { MediaRequest } from '@server/entity/MediaRequest';
 import OverrideRule from '@server/entity/OverrideRule';
 import { User } from '@server/entity/User';
+import { UserSettings } from '@server/entity/UserSettings';
 import {
   changeEpisodeRemovals,
   ensureEpisodeRemovalTable,
@@ -20,6 +22,8 @@ import {
 import { Permission } from '@server/lib/permissions';
 import { pipelineSources } from '@server/lib/pipelineStatus';
 import { getSettings, type SonarrSettings } from '@server/lib/settings';
+import watchlistSync from '@server/lib/watchlistsync';
+import logger from '@server/logger';
 import { setupTestDb } from '@server/test/db';
 import {
   READ_KEY,
@@ -32,7 +36,7 @@ import {
   type People,
 } from '@server/test/pipeline';
 import assert from 'node:assert/strict';
-import { after, before, beforeEach, describe, it } from 'node:test';
+import { after, before, beforeEach, describe, it, mock } from 'node:test';
 import request from 'supertest';
 
 const { fake, forget, get, post } = setupPipeline();
@@ -255,7 +259,7 @@ describe('the ledger', () => {
 
   it('knows the TVDB number of a show Seerr has', async () => {
     show.tvdbId = TVDB;
-    await getRepository(show.constructor as typeof Media).save(show);
+    await getRepository(Media).save(show);
     const res = await absent('sam', [[0, 1]]);
     assert.equal(res.body[0].tvdbId, TVDB);
     assert.equal(res.body[0].season, 0);
@@ -525,18 +529,35 @@ describe('asking for a season again', () => {
 
   for (const isAutoRequest of [true, false])
     it(`${isAutoRequest ? 'leaves them for a watchlist' : 'clears them for a person'} asking for the whole show`, async () => {
-      const { status } = await made(people.robin, isAutoRequest, 'all');
-      assert.equal(status, MediaRequestStatus.APPROVED);
+      const res = await made(people.robin, isAutoRequest, 'all');
+      assert.equal(res.status, MediaRequestStatus.APPROVED);
+      assert.deepEqual(
+        res.seasons.map((s) => s.seasonNumber),
+        isAutoRequest ? [3] : [1, 2, 3]
+      );
       assert.deepEqual(
         await left(),
         isAutoRequest ? all : without('robin S1E1', 'robin S2E1', 'robin S2E2')
       );
     });
 
-  it("leaves them when a watchlist's request is edited, moved or approved", async () => {
-    const auto = await made(people.sam, true, [1, 2]);
+  /** A watchlist's request of Sam's, waiting since before these were deleted. */
+  const waiting = async (seasons: number[]) => {
+    const rowsOfSam = `from media_episode_removal where owner = 'sam'`;
+    await datasource.query(`create temp table kept as select * ${rowsOfSam}`);
+    await datasource.query(`delete ${rowsOfSam}`);
+    const auto = await made(people.sam, true, seasons);
+    await datasource.query(
+      'insert into media_episode_removal select * from kept'
+    );
+    await datasource.query('drop table kept');
     assert.equal(auto.status, MediaRequestStatus.PENDING);
     assert.deepEqual(await left(), all);
+    return auto;
+  };
+
+  it("leaves them when a watchlist's request is edited, moved or approved", async () => {
+    const auto = await waiting([1, 2]);
     for (const [who, body] of [
       [people.sam, { seasons: [1, 2] }],
       [people.jo, { seasons: [1, 2], rootFolder: '/library/robin/TV' }],
@@ -554,7 +575,7 @@ describe('asking for a season again', () => {
   });
 
   it("clears only the seasons a person adds to a watchlist's request", async () => {
-    const auto = await made(people.sam, true, [1]);
+    const auto = await waiting([1]);
     const added = await edit(people.sam, auto, { seasons: [1, 2] });
     assert.equal(added.status, 200, added.text);
     assert.deepEqual(await left(), without('sam S2E1', 'sam S2E2'));
@@ -648,5 +669,146 @@ describe('asking for a season again', () => {
       'jo S2E2',
       'sam S1E1',
     ]);
+  });
+
+  describe('what a watchlist asks for by itself', () => {
+    const OTHER = 77;
+    let watchlist: number[];
+    let plex: { mock: { restore(): void } };
+    before(() => {
+      plex = mock.method(PlexTvAPI.prototype, 'getWatchlist', async () => ({
+        offset: 0,
+        size: 20,
+        totalSize: watchlist.length,
+        items: watchlist.map((tmdbId) => ({
+          ratingKey: String(tmdbId),
+          tmdbId,
+          tvdbId: 5000 + tmdbId,
+          title: `Show ${tmdbId}`,
+          type: 'show' as const,
+        })),
+      }));
+    });
+    after(() => plex.mock.restore());
+    beforeEach(async () => {
+      await datasource.query('delete from media_episode_removal');
+      people.robin.permissions |= Permission.AUTO_REQUEST;
+      people.robin.settings = new UserSettings({ watchlistSyncTv: true });
+      await getRepository(User).save(people.robin);
+      watchlist = [SHOW];
+    });
+    /** What the sync has asked for so far: "1399: 1,3". */
+    const synced = async () => {
+      await watchlistSync.syncWatchlist();
+      const requests = await getRepository(MediaRequest).find({
+        order: { id: 'ASC' },
+      });
+      assert.ok(requests.every((r) => r.isAutoRequest));
+      return requests.map(
+        (r) => `${r.media.tmdbId}: ${r.seasons.map((s) => s.seasonNumber)}`
+      );
+    };
+
+    it('is every season when none was deleted from that library', async () => {
+      await deleted(['sam', 'jo'], [[2, 1]]);
+      await deleted(['robin'], [[2, 1]], { tmdbId: OTHER });
+      assert.deepEqual(await synced(), [`${SHOW}: 1,2,3`]);
+    });
+
+    it('leaves out a season with a deleted episode', async () => {
+      await deleted(['robin'], [[2, 1]]);
+      assert.deepEqual(await synced(), [`${SHOW}: 1,3`]);
+      assert.deepEqual(await left(), ['robin S2E1']);
+      // Seerr doesn't have season 2 down as asked for anywhere.
+      for (const table of ['season_request', 'season'])
+        assert.deepEqual(
+          await datasource.query(
+            `select * from ${table} where seasonNumber = 2`
+          ),
+          [],
+          table
+        );
+    });
+
+    it('goes by the library it goes to, and by TVDB number too', async () => {
+      await getRepository(OverrideRule).update(
+        { users: String(people.robin.id) },
+        { rootFolder: '/library/sam/TV' }
+      );
+      await deleted(['robin'], [[1, 1]]);
+      await deleted(['sam'], [[2, 1]], { tvdbId: TVDB });
+      await getRepository(Media).update(show.id, { tvdbId: TVDB });
+      await datasource.query('update media_episode_removal set tmdbId = 1');
+      await datasource.query(
+        `update media_episode_removal set tmdbId = ${SHOW} where owner = 'robin'`
+      );
+      assert.deepEqual(await synced(), [`${SHOW}: 1,3`]);
+    });
+
+    it('is nothing when no season is left, until the rows are gone', async () => {
+      await getRepository(Media).update(show.id, {
+        status: MediaStatus.DELETED,
+      });
+      const before = await getRepository(Media).find();
+      watchlist = [SHOW, OTHER];
+      for (const tmdbId of watchlist)
+        await deleted(
+          ['robin'],
+          [
+            [1, 1],
+            [2, 1],
+            [3, 1],
+          ],
+          { tmdbId }
+        );
+      // Gone, going, or still there: all the same.
+      for (const [season, status] of [
+        [2, 'remove_pending'],
+        [3, 'error'],
+      ])
+        await datasource.query(
+          `update media_episode_removal set status = '${status}' where season = ${season}`
+        );
+      assert.deepEqual(await synced(), []);
+      assert.deepEqual(await synced(), []);
+      // Nothing says it was handled: not the show's status, nor a new show.
+      assert.deepEqual(await getRepository(Media).find(), before);
+      await datasource.query('delete from media_episode_removal');
+      assert.deepEqual(await synced(), [`${SHOW}: 1,2,3`, `${OTHER}: 1,2,3`]);
+    });
+
+    it('waits for the next sync when that cannot be read', async (t) => {
+      watchlist = [SHOW, OTHER];
+      await deleted(['robin'], [[2, 1]]);
+      const before = await getRepository(Media).find();
+      const query = datasource.query.bind(datasource);
+      const broken = t.mock.method(
+        datasource,
+        'query',
+        async (sql: string, values?: unknown[]) => {
+          if (/media_episode_removal/.test(sql) && values?.includes(SHOW))
+            throw new Error('unreadable');
+          return query(sql, values);
+        }
+      );
+      const errors = t.mock.method(logger, 'error', () => logger);
+      assert.deepEqual(await synced(), [`${OTHER}: 1,2,3`]);
+      assert.deepEqual(
+        errors.mock.calls.map((call) => {
+          const [, about] = call.arguments as unknown as [
+            string,
+            { mediaTitle: string; errorMessage: string },
+          ];
+          return [about.mediaTitle, about.errorMessage];
+        }),
+        [[`Show ${SHOW}`, 'unreadable']]
+      );
+      assert.deepEqual(
+        await getRepository(Media).findBy({ tmdbId: SHOW }),
+        before
+      );
+      broken.mock.restore();
+      assert.deepEqual(await synced(), [`${OTHER}: 1,2,3`, `${SHOW}: 1,3`]);
+    });
   });
 });
