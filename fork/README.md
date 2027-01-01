@@ -60,12 +60,17 @@ build), and the `watchtower` container (it only watched Seerr).
     deletes the rows. A call is saved whole or not at all.
   - A row keeps the episode out of that library until its owner asks again.
     These delete rows: `present`; copying the whole show in, from the panel or
-    with `POST /request/fanout`; and a new request for the show, for its
-    seasons, in the library it goes to (its root folder's, or else the
-    requester's own). Seasons added to a waiting request count as a new request.
+    with `POST /request/fanout`; and a new request a person makes for the show,
+    for its seasons, in the library it goes to (its root folder's, or else the
+    requester's own). Seasons added to a waiting request count as a new request,
+    and so do all of its seasons when it is moved to another library.
     One made with `skipSearch` deletes none: the pipeline does that for the
     episodes it is then asked for. A request that is refused or can't be saved
     deletes none either.
+  - A request the watchlist sync makes by itself (`isAutoRequest`) deletes no
+    rows, and neither does approving or moving it: nobody asked. Seasons a
+    person adds to it do count. The rows don't stop that request: once it is
+    approved, its seasons go to Sonarr like any other's.
   - `POST /request/fanout` with `present` always counts as copying the show in,
     also when it is sent right before `absent` to enter a copy in the ledger.
   - Code: `server/lib/episodeRemovals.ts` (the ledger), `deleteEpisodes` in

@@ -1274,9 +1274,10 @@ export class MediaRequestSubscriber implements EntitySubscriberInterface<MediaRe
       return;
     }
 
-    // Levac fork: what they deleted of these seasons may come back. In the
-    // request's own transaction and not caught: both are saved, or neither.
-    if (!event.entity.skipSearch)
+    // Levac fork: what they deleted of these seasons may come back. Not for what
+    // a watchlist asks for by itself: that isn't them asking. In the request's
+    // own transaction and not caught: both are saved, or neither.
+    if (!event.entity.skipSearch && !event.entity.isAutoRequest)
       await seasonsAskedAgain(
         requestLibrary(event.entity),
         event.entity,

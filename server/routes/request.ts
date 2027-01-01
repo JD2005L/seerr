@@ -945,7 +945,9 @@ requestRoutes.put<{ requestId: string }>(
                 await requestRepository.save(request);
 
                 // Levac fork: seasons added here are asked for like those of a
-                // new request, and all of them in a library it now goes to.
+                // new request, and all of them in a library it now goes to. Of a
+                // watchlist's own request, only those added: nobody asked for
+                // the others.
                 if (!(await skipsSearch(request))) {
                   const library = requestLibrary({
                     requestedBy: request.requestedBy,
@@ -955,7 +957,7 @@ requestRoutes.put<{ requestId: string }>(
                   await seasonsAskedAgain(
                     library,
                     request,
-                    library === previousLibrary
+                    request.isAutoRequest || library === previousLibrary
                       ? newSeasons
                       : request.seasons.map((s) => s.seasonNumber)
                   );

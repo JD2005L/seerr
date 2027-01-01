@@ -515,6 +515,62 @@ describe('asking for a season again', () => {
     assert.deepEqual(await left(), all);
   });
 
+  // What the watchlist sync makes, or a person with the same words.
+  const made = (who: User, isAutoRequest: boolean, seasons: number[] | 'all') =>
+    MediaRequest.request(
+      { mediaType: MediaType.TV, mediaId: SHOW, seasons, is4k: false },
+      who,
+      { isAutoRequest }
+    );
+
+  for (const isAutoRequest of [true, false])
+    it(`${isAutoRequest ? 'leaves them for a watchlist' : 'clears them for a person'} asking for the whole show`, async () => {
+      const { status } = await made(people.robin, isAutoRequest, 'all');
+      assert.equal(status, MediaRequestStatus.APPROVED);
+      assert.deepEqual(
+        await left(),
+        isAutoRequest ? all : without('robin S1E1', 'robin S2E1', 'robin S2E2')
+      );
+    });
+
+  it("leaves them when a watchlist's request is edited, moved or approved", async () => {
+    const auto = await made(people.sam, true, [1, 2]);
+    assert.equal(auto.status, MediaRequestStatus.PENDING);
+    assert.deepEqual(await left(), all);
+    for (const [who, body] of [
+      [people.sam, { seasons: [1, 2] }],
+      [people.jo, { seasons: [1, 2], rootFolder: '/library/robin/TV' }],
+      [people.jo, { seasons: [2], rootFolder: '/library/robin/TV' }],
+    ] as [User, object][]) {
+      const res = await edit(who, auto, body);
+      assert.equal(res.status, 200, res.text);
+      assert.deepEqual(await left(), all);
+    }
+    const res = await post(people.jo, `/request/${auto.id}/approve`, {});
+    assert.equal(res.status, 200, res.text);
+    assert.equal(res.body.status, MediaRequestStatus.APPROVED);
+    assert.equal(res.body.isAutoRequest, true);
+    assert.deepEqual(await left(), all);
+  });
+
+  it("clears only the seasons a person adds to a watchlist's request", async () => {
+    const auto = await made(people.sam, true, [1]);
+    const added = await edit(people.sam, auto, { seasons: [1, 2] });
+    assert.equal(added.status, 200, added.text);
+    assert.deepEqual(await left(), without('sam S2E1', 'sam S2E2'));
+    await edit(people.sam, auto, { seasons: [1] });
+    // Added and moved at once: in the library it now goes to.
+    const moved = await edit(people.jo, auto, {
+      seasons: [1, 2],
+      rootFolder: '/library/robin/TV',
+    });
+    assert.equal(moved.status, 200, moved.text);
+    assert.deepEqual(
+      await left(),
+      without('sam S2E1', 'sam S2E2', 'robin S2E1', 'robin S2E2')
+    );
+  });
+
   it('clears nothing when the request is refused', async () => {
     people.robin.permissions = Permission.REQUEST_MOVIE;
     await getRepository(User).save(people.robin);

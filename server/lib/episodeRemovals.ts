@@ -277,9 +277,10 @@ export const requestLibrary = (
 ) => ownerFromPath(request.rootFolder) ?? currentOwner(request.requestedBy);
 
 /**
- * A request for a show asks for these seasons in [library]. Not for one made
- * with skipSearch: that is for single episodes, and the pipeline clears those
- * when it gets them.
+ * Somebody asks for these seasons of a show in [library], with a request. Not
+ * for one made with skipSearch: that is for single episodes, and the pipeline
+ * clears those when it gets them. Nor for what a watchlist asks for by itself
+ * (isAutoRequest), also once approved: only for seasons a person adds to it.
  */
 export async function seasonsAskedAgain(
   library: string,
