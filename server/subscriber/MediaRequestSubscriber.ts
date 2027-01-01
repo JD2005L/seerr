@@ -17,6 +17,7 @@ import Media from '@server/entity/Media';
 import { MediaRequest } from '@server/entity/MediaRequest';
 import Season from '@server/entity/Season';
 import SeasonRequest from '@server/entity/SeasonRequest';
+import { requestLibrary, seasonsAskedAgain } from '@server/lib/episodeRemovals'; // Levac fork
 import { passOn, shareDownload } from '@server/lib/joinedRequest';
 import { skipsSearch } from '@server/lib/noSearch';
 import notificationManager, { Notification } from '@server/lib/notifications';
@@ -1272,6 +1273,17 @@ export class MediaRequestSubscriber implements EntitySubscriberInterface<MediaRe
     if (!event.entity) {
       return;
     }
+
+    // Levac fork: what they deleted of these seasons may come back. Not for what
+    // a watchlist asks for by itself: that isn't them asking. In the request's
+    // own transaction and not caught: both are saved, or neither.
+    if (!event.entity.skipSearch && !event.entity.isAutoRequest)
+      await seasonsAskedAgain(
+        requestLibrary(event.entity),
+        event.entity,
+        (event.entity.seasons ?? []).map((s) => s.seasonNumber),
+        event.manager
+      );
 
     try {
       await this.sendToRadarr(event.entity as MediaRequest, event.manager);

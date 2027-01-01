@@ -6,6 +6,7 @@ import {
 } from '@server/constants/media';
 import { getRepository } from '@server/datasource';
 import type { MediaRequestBody } from '@server/interfaces/api/requestInterfaces';
+import { requestLibrary, seasonsDeleted } from '@server/lib/episodeRemovals'; // Levac fork
 import { standsInTheWay, takenSeasons } from '@server/lib/joinedRequest';
 import { rememberNoSearch } from '@server/lib/noSearch';
 import notificationManager, { Notification } from '@server/lib/notifications';
@@ -442,6 +443,27 @@ export class MediaRequest {
         mayJoin
       );
       const existingSeasons = [...taken.held, ...taken.known];
+
+      // Levac fork: a watchlist doesn't bring back what was deleted from the
+      // library this goes to. When that can't be read this throws, before
+      // anything is saved, and the next sync tries again.
+      if (options.isAutoRequest) {
+        const deleted = await seasonsDeleted(
+          requestLibrary({ rootFolder, requestedBy: requestUser }),
+          media
+        );
+        const skipped = requestedSeasons.filter(
+          (rs) => deleted.includes(rs) && !existingSeasons.includes(rs)
+        );
+        if (skipped.length)
+          logger.debug('Left out seasons with deleted episodes', {
+            label: 'Media Request',
+            tmdbId: tmdbMedia.id,
+            userId: requestUser.id,
+            seasons: skipped,
+          });
+        existingSeasons.push(...skipped);
+      }
 
       const finalSeasons = requestedSeasons.filter(
         (rs) => !existingSeasons.includes(rs)

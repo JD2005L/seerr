@@ -27,6 +27,7 @@ export const PIPELINE_ACTIONS = [
   'episodes',
   'follow',
   'delete',
+  'deleteEpisodes',
   'libraries',
   'imdb',
 ] as const;
@@ -239,6 +240,33 @@ export interface RawDeleteJob {
   whole?: boolean;
   owner?: string | null;
   library?: string | null;
+  /** What of a show is being deleted; null, or left out, for a whole title. */
+  season?: number | null;
+  episode?: number | null;
+  /** "S02E01", with what shares a file with it. */
+  episodes?: string[] | null;
+}
+
+/** Nothing of it is taken on trust: episodeAnswer in titleLibraries.ts checks it. */
+export type RawEpisodeDelete = Partial<
+  Record<
+    | 'owner'
+    | 'library'
+    | 'season'
+    | 'episode'
+    | 'episodes'
+    | 'goes'
+    | 'wholeShow'
+    | 'canDelete'
+    | 'why',
+    unknown
+  >
+>;
+
+/** A season, or one episode of it. */
+export interface EpisodePick {
+  season: number;
+  episode: number | null;
 }
 
 export interface RawEpisodes {
@@ -281,6 +309,10 @@ export const imdbKey = (type: MediaType, tmdbId: number) =>
 
 const title = (type: MediaType, tmdbId: number) =>
   `/api/title/${type === MediaType.MOVIE ? 'movie' : 'tv'}/${tmdbId}`;
+const picked = ({ season, episode }: EpisodePick) => ({
+  season,
+  ...(episode === null ? {} : { episode }),
+});
 const libraries = (type: MediaType, tmdbId: number) =>
   `/api/libraries/${type === MediaType.MOVIE ? 'movie' : 'tv'}/${tmdbId}`;
 
@@ -395,4 +427,29 @@ export const pipelineClient = {
       throw e;
     }
   },
+
+  /** What deleting a season or an episode from [owner]'s library would do. */
+  episodeDelete: (tmdbId: number, owner: string, pick: EpisodePick) =>
+    call<RawEpisodeDelete>(
+      'GET',
+      `${title(MediaType.TV, tmdbId)}/delete/episodes`,
+      { params: { owner, ...picked(pick) } }
+    ),
+
+  /**
+   * [episodes] and [goes], those whose files go for good, are what the person
+   * was told. When that is no longer so, a 409 says why and nothing is deleted.
+   */
+  deleteEpisodes: (
+    tmdbId: number,
+    owner: string,
+    pick: EpisodePick,
+    episodes: string[],
+    goes: string[]
+  ) =>
+    call<RawDeleteJob>(
+      'POST',
+      `${title(MediaType.TV, tmdbId)}/delete/episodes`,
+      { body: { owner, ...picked(pick), episodes, goes } }
+    ),
 };

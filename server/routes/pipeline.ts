@@ -4,8 +4,9 @@
 // every call. Nothing from the browser becomes part of a pipeline address.
 import { MediaType } from '@server/constants/media';
 import type { User } from '@server/entity/User';
+import { MAX_EPISODES, MAX_NUMBER } from '@server/lib/episodeRemovals';
 import { FanoutError } from '@server/lib/fanout';
-import { PipelineError } from '@server/lib/pipelineClient';
+import { PipelineError, type EpisodePick } from '@server/lib/pipelineClient';
 import {
   askAi,
   cancelRequest,
@@ -20,9 +21,12 @@ import {
 } from '@server/lib/pipelineControl';
 import { askForEpisodes, showEpisodes } from '@server/lib/showEpisodes';
 import {
+  EPISODE_NAME,
   changeLibraries,
+  deleteEpisodes,
   deleteStatus,
   deleteTitle,
+  episodeDelete,
   libraryTitles,
   setShowFollow,
   showFollow,
@@ -112,6 +116,52 @@ function episodeAsk(b: Record<string, unknown>) {
   if (!seasons.length && !episodes.length)
     throw bad('Pick a season or an episode.');
   return { seasons, episodes: episodes as [number, number][] };
+}
+
+/** A season or episode number; 0 is the specials' season. */
+function count(value: unknown, what: string): number {
+  const n =
+    typeof value === 'string' && /^\d{1,5}$/.test(value)
+      ? Number(value)
+      : value;
+  if (
+    typeof n !== 'number' ||
+    !Number.isSafeInteger(n) ||
+    n < 0 ||
+    n > MAX_NUMBER
+  )
+    throw bad(`Invalid ${what}.`);
+  return n;
+}
+
+/** A season, or one episode of it. An empty episode is a mistake, not a season. */
+const pickOf = (from: Record<string, unknown>): EpisodePick => ({
+  season: count(from.season, 'season'),
+  episode:
+    from.episode === undefined || from.episode === null
+      ? null
+      : count(from.episode, 'episode'),
+});
+
+function episodeNames(value: unknown, what: string): string[] {
+  if (
+    !Array.isArray(value) ||
+    value.length > MAX_EPISODES ||
+    !value.every((e) => typeof e === 'string' && EPISODE_NAME.test(e)) ||
+    new Set(value).size !== value.length
+  )
+    throw bad(`${what} must list episodes like S02E01, each once.`);
+  return value;
+}
+
+/** What they were told would be deleted, and which of it for good. */
+function toldOf(b: Record<string, unknown>) {
+  const episodes = episodeNames(b.episodes, 'episodes');
+  if (!episodes.length) throw bad('episodes must name at least one episode.');
+  const goes = b.goes === null ? null : episodeNames(b.goes, 'goes');
+  if (goes?.some((e) => !episodes.includes(e)))
+    throw bad('goes names an episode that episodes does not.');
+  return { episodes, goes };
 }
 
 /** Runs one route: its answer as JSON, or the sentence that says why not. */
@@ -342,6 +392,34 @@ pipelineRoutes.post(
       id(req.params.tmdbId, 'title ID'),
       whole,
       owner === undefined ? undefined : ownerName(owner)
+    );
+  }, 202)
+);
+
+// ?season=2 or ?season=2&episode=5, and ?owner= for managers: what would go.
+pipelineRoutes.get(
+  '/title/tv/:tmdbId/delete/episodes',
+  answer((user, req) =>
+    episodeDelete(
+      user,
+      id(req.params.tmdbId, 'title ID'),
+      pickOf(req.query),
+      req.query.owner === undefined ? undefined : ownerName(req.query.owner)
+    )
+  )
+);
+
+// {season, episode?, episodes, goes, owner?}: the lists as the GET gave them.
+pipelineRoutes.post(
+  '/title/tv/:tmdbId/delete/episodes',
+  answer((user, req) => {
+    const b = body(req);
+    return deleteEpisodes(
+      user,
+      id(req.params.tmdbId, 'title ID'),
+      pickOf(b),
+      toldOf(b),
+      b.owner === undefined ? undefined : ownerName(b.owner)
     );
   }, 202)
 );

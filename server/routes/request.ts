@@ -22,6 +22,12 @@ import type {
   RequestResultsResponse,
 } from '@server/interfaces/api/requestInterfaces';
 import {
+  changeEpisodeRemovals,
+  episodeRemovals,
+  requestLibrary,
+  seasonsAskedAgain,
+} from '@server/lib/episodeRemovals'; // Levac fork
+import {
   FanoutError,
   applyDestination,
   canManageFanout,
@@ -40,6 +46,7 @@ import {
   takenSeasons,
 } from '@server/lib/joinedRequest'; // Levac fork
 import { libraryAccess, requestOwnerPatterns } from '@server/lib/libraryAccess';
+import { skipsSearch } from '@server/lib/noSearch'; // Levac fork
 import {
   keepOwnDestination,
   keepStoredDestination,
@@ -176,6 +183,25 @@ requestRoutes.post('/fanout', async (req, res, next) => {
         req.body.desiredState
       )
     );
+  } catch (error) {
+    fanoutFailure(error, next);
+  }
+});
+
+// Single episodes of a show, for the Media Pipeline (server/lib/episodeRemovals.ts).
+requestRoutes.get('/fanout/episodes', async (req, res, next) => {
+  try {
+    return res.json(
+      await episodeRemovals(req.user, req.query.tmdbId, req.query.owner)
+    );
+  } catch (error) {
+    fanoutFailure(error, next);
+  }
+});
+
+requestRoutes.post('/fanout/episodes', async (req, res, next) => {
+  try {
+    return res.json(await changeEpisodeRemovals(req.user, req.body));
   } catch (error) {
     fanoutFailure(error, next);
   }
@@ -737,6 +763,8 @@ requestRoutes.put<{ requestId: string }>(
           req.body = await keepStoredDestination(req.body, req.user, request);
 
         const previousOwnerId = request.requestedBy.id;
+        const previousFolder = request.rootFolder; // Levac fork
+        const previousLibrary = requestLibrary(request); // Levac fork
         let requestUser = request.requestedBy;
 
         if (
@@ -915,6 +943,25 @@ requestRoutes.put<{ requestId: string }>(
                 }
 
                 await requestRepository.save(request);
+
+                // Levac fork: seasons added here are asked for like those of a
+                // new request, and all of them in a library it now goes to. Of a
+                // watchlist's own request, only those added: nobody asked for
+                // the others.
+                if (!(await skipsSearch(request))) {
+                  const library = requestLibrary({
+                    requestedBy: request.requestedBy,
+                    // One that wasn't sent is left as it was.
+                    rootFolder: request.rootFolder ?? previousFolder,
+                  });
+                  await seasonsAskedAgain(
+                    library,
+                    request,
+                    request.isAutoRequest || library === previousLibrary
+                      ? newSeasons
+                      : request.seasons.map((s) => s.seasonNumber)
+                  );
+                }
 
                 return res.status(200).json(request);
               }

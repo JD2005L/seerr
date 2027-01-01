@@ -48,6 +48,22 @@ servers:
 
 components:
   schemas:
+    EpisodeRemoval:
+      type: object
+      properties:
+        owner: { type: string }
+        tmdbId: { type: integer }
+        tvdbId: { type: integer, nullable: true }
+        season: { type: integer }
+        episode: { type: integer }
+        status: { type: string, enum: [remove_pending, removed, error] }
+        lossAllowed:
+          type: integer
+          enum: [0, 1]
+          description: 1 when its file may go for good
+        lastError: { type: string, nullable: true }
+        requestedAt: { type: string, nullable: true }
+        updatedAt: { type: string, nullable: true }
     Blocklist:
       type: object
       properties:
@@ -7262,6 +7278,34 @@ paths:
       responses:
         '200':
           description: The delete job, or null
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  job:
+                    type: object
+                    nullable: true
+                    properties:
+                      state: { type: string, enum: [deleting, done, failed] }
+                      step: { type: string, nullable: true }
+                      error: { type: string, nullable: true }
+                      whole: { type: boolean }
+                      owner: { type: string, nullable: true }
+                      library: { type: string, nullable: true }
+                      season:
+                        type: integer
+                        nullable: true
+                        description: The season being deleted, or the one the episode is in. Null for a whole title.
+                      episode:
+                        type: integer
+                        nullable: true
+                        description: Null for a season or a whole title
+                      episodes:
+                        type: array
+                        nullable: true
+                        description: All the episodes that go. Null for a whole title.
+                        items: { type: string, example: S02E01 }
         '400':
           description: Invalid input
         '403':
@@ -7311,6 +7355,130 @@ paths:
           description: Refused; the message says why
         '503':
           description: The pipeline could not be reached, or its data could not be read
+  /pipeline/title/tv/{tmdbId}/delete/episodes:
+    get:
+      summary: What deleting a season or an episode from one library would do
+      description: >-
+        Changes nothing. Own library, or any with MANAGE_REQUESTS. Somebody
+        else's library is a 403 for anyone else. canDelete and why are for the
+        caller.
+      tags: [request]
+      parameters:
+        - in: path
+          name: tmdbId
+          required: true
+          schema: { type: integer }
+        - in: query
+          name: season
+          required: true
+          description: 0 for the specials
+          schema: { type: integer, minimum: 0, maximum: 10000 }
+        - in: query
+          name: episode
+          description: One episode of the season; the whole season when left out
+          schema: { type: integer, minimum: 0, maximum: 10000 }
+        - in: query
+          name: owner
+          description: Whose library; the caller's own when left out. Others need MANAGE_REQUESTS.
+          schema: { type: string }
+      security:
+        - cookieAuth: []
+        - apiKey: []
+      responses:
+        '200':
+          description: What would be deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  owner: { type: string }
+                  library: { type: string }
+                  season: { type: integer }
+                  episode: { type: integer, nullable: true }
+                  episodes:
+                    type: array
+                    description: What would be deleted. A file that holds several episodes goes as one, so this can be more than was asked for.
+                    items: { type: string, example: S02E01 }
+                  goes:
+                    type: array
+                    nullable: true
+                    description: Those of them whose files go for good. Null when that can't be told; nobody can delete them then.
+                    items: { type: string, example: S02E01 }
+                  wholeShow:
+                    type: boolean
+                    description: That is every episode of the show in this library, so it takes what deleting the show takes
+                  canDelete: { type: boolean }
+                  why:
+                    type: string
+                    nullable: true
+                    description: Why the caller can't delete them now
+        '400':
+          description: Invalid input
+        '403':
+          description: Permission denied
+        '404':
+          description: Not found, not visible to the caller, or not something this pipeline can do
+        '409':
+          description: Refused; the message says why
+        '503':
+          description: The pipeline could not be reached, or its answer could not be used
+    post:
+      summary: Delete a season or an episode from one library
+      description: >-
+        Own library, or any with MANAGE_REQUESTS. When files go for good it needs
+        MANAGE_REQUESTS, or to be in the caller's own library with
+        levac-deletes.json naming them. Everything is read again first. When that
+        isn't what the caller was told, nothing is deleted.
+      tags: [request]
+      parameters:
+        - in: path
+          name: tmdbId
+          required: true
+          schema: { type: integer }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [season, episodes, goes]
+              properties:
+                season: { type: integer, minimum: 0, maximum: 10000 }
+                episode:
+                  type: integer
+                  nullable: true
+                  minimum: 0
+                  maximum: 10000
+                episodes:
+                  type: array
+                  description: As the GET gave them. Any other episode now is a 409.
+                  minItems: 1
+                  maxItems: 2000
+                  items: { type: string, example: S02E01 }
+                goes:
+                  type: array
+                  nullable: true
+                  description: As the GET gave them. One more going for good now is a 409, and so is null.
+                  maxItems: 2000
+                  items: { type: string, example: S02E01 }
+                owner: { type: string }
+      security:
+        - cookieAuth: []
+        - apiKey: []
+      responses:
+        '202':
+          description: Accepted; the delete job, which the title's delete endpoint follows
+        '400':
+          description: Invalid input
+        '403':
+          description: Permission denied
+        '404':
+          description: Not found, not visible to the caller, or not something this pipeline can do
+        '409':
+          description: Refused; the message says why, and nothing was deleted
+        '503':
+          description: The pipeline could not be reached, or its answer could not be used
   /request/fanout/owners:
     get:
       summary: List library owners with optional title status
@@ -7381,6 +7549,87 @@ paths:
             description: Intent toggled; includes persisted desiredState for retries,
           }
         '400': { description: Invalid input }
+        '403': { description: Permission denied }
+  /request/fanout/episodes:
+    get:
+      summary: Episodes of a show deleted, or being deleted, from single libraries
+      description: Needs MANAGE_REQUESTS.
+      tags: [request]
+      parameters:
+        - in: query
+          name: tmdbId
+          required: true
+          schema: { type: integer }
+        - in: query
+          name: owner
+          description: One library; every library when left out
+          schema: { type: string }
+      security:
+        - cookieAuth: []
+        - apiKey: []
+      responses:
+        '200':
+          description: One row for each library and episode
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/EpisodeRemoval' }
+        '400': { description: Invalid input }
+        '403': { description: Permission denied }
+    post:
+      summary: Record episodes as leaving, or back in, one library
+      description: >-
+        Needs MANAGE_REQUESTS. absent has the copy worker delete them from that
+        library, or with done only records that they are gone. present forgets
+        them. There is no toggle. All of it is saved, or nothing.
+      tags: [request]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [owner, tmdbId, episodes, desiredState]
+              properties:
+                owner: { type: string }
+                tmdbId: { type: integer, minimum: 1 }
+                tvdbId: { type: integer, minimum: 1, nullable: true }
+                episodes:
+                  type: array
+                  description: Pairs of season and episode number, each once
+                  minItems: 1
+                  maxItems: 2000
+                  items:
+                    type: array
+                    minItems: 2
+                    maxItems: 2
+                    items: { type: integer, minimum: 0, maximum: 10000 }
+                desiredState: { type: string, enum: [present, absent] }
+                goes:
+                  type: array
+                  description: Those of episodes whose files may go for good. The others may not, whatever was allowed before.
+                  maxItems: 2000
+                  items:
+                    type: array
+                    minItems: 2
+                    maxItems: 2
+                    items: { type: integer, minimum: 0, maximum: 10000 }
+                done:
+                  type: boolean
+                  description: With absent, they are gone already
+      security:
+        - cookieAuth: []
+        - apiKey: []
+      responses:
+        '200':
+          description: That library's rows for the show afterwards
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/EpisodeRemoval' }
+        '400': { description: Invalid input; nothing was saved }
         '403': { description: Permission denied }
   /request/fanout/help:
     post:

@@ -3,7 +3,8 @@
 What the Levac TV app calls once it has no API keys: each profile signs in with
 its own Plex token and uses the session cookie. The server works out who is
 asking from the cookie on every call. Paths are under `/api/v1`. The tests that
-hold this table are `server/routes/tvApp.test.ts` and `levactv.test.ts`.
+hold this table are `server/routes/tvApp.test.ts`, `levactv.test.ts` and, for
+seasons and episodes, `episodeDeletes.test.ts`.
 
 "Manager" means Seerr's Manage Requests permission (admins have it). "Can see
 the request" means it is their own, or it goes to a library Plex shares with
@@ -115,6 +116,8 @@ was away.
 | Follow | `GET`, `POST /pipeline/title/tv/{tmdbId}/follow` `{"follow": true}` | owner of a library the show is in, or a manager |
 | Delete a title | `POST /pipeline/title/{type}/{tmdbId}/delete` `{"whole", "owner"?}` | their own copy; any for a manager. The last copy: managers, and for their own library the owners `levac-deletes.json` names |
 | Delete status | `GET` the same (new) | that library's owner, or a manager |
+| Season or episode, what would go | `GET /pipeline/title/tv/{tmdbId}/delete/episodes?season=2`, `&episode=5` (new) | their own library; any for a manager, with `&owner=` |
+| Delete a season or an episode | `POST` the same `{"season", "episode"?, "episodes", "goes", "owner"?}` (new) | the same. When files go for good: managers, and for their own library the owners `levac-deletes.json` names |
 | Episodes, read | `GET /pipeline/title/tv/{tmdbId}/episodes` | permission to request shows |
 | Episodes, ask | `POST` the same `{"seasons"?: [1], "episodes"?: [[2, 5]]}` | the same, with quota and approval as for a request |
 | IMDb scores | `GET /pipeline/imdb?titles=tv:1396,movie:603` (new): 1 to 60 titles, by TMDB id | signed in |
@@ -179,7 +182,45 @@ is never read. Unknown query parameters are a 400.
   was deleted either. The answer (202) is the job.
   Show the button by `canDelete`: it follows the same rule, last copy
   included, so don't work it out from `lastCopy` or from who is a manager.
-  **Status**: `{job}`, null when nothing is being deleted.
+  **Status**: `{job}`, null when nothing is being deleted. `season`, `episode`
+  and `episodes` in it say what of a show is being deleted. All three are null
+  for a whole title.
+- **Delete a season or an episode** takes two calls. The GET says what would
+  happen and changes nothing:
+
+  ```json
+  {"owner": "sam", "library": "Sam", "season": 2, "episode": null,
+   "episodes": ["S02E01", "S02E02"], "goes": ["S02E02"],
+   "wholeShow": false, "canDelete": true, "why": null}
+  ```
+
+  - `episodes`: what would be deleted. A file that holds several episodes goes
+    as one, so this can be more than was asked for. Say so.
+  - `goes`: those whose files go for good, because no other library keeps them.
+    `null` when that can't be told: nobody can delete them then, managers
+    included.
+  - `canDelete` and `why` are for the person asking, last copies included. Don't
+    work them out from the rest.
+  - `wholeShow`: that is every episode the library has, so it is a delete of the
+    show and takes the same permission.
+  - The POST sends `season`, `episode`, `episodes` and `goes` as the GET gave
+    them. Everything is read again first. Other episodes, or one more going for
+    good, is a 409 and nothing is deleted: ask again and show the new answer.
+    Fewer going for good is fine. The answer (202) is the job, which **Status**
+    follows.
+  - Season 0 is the specials. Leave `episode` out for a whole season.
+  - 409 too while the title is being deleted, or while an episode of it is still
+    on its way out of any library. 503: what would go couldn't be checked, or
+    the answer was about something else. Nothing was deleted either way.
+  - 404 until the pipeline offers `deleteEpisodes`: don't show the buttons.
+  - A deleted episode stays away from that library until its owner asks for it
+    again, by request, by episode or by copying the whole show in. Their
+    watchlist doesn't ask for its season again. When an earlier request covers
+    the season, `POST /request` can refuse it: ask through **Episodes** below,
+    which takes whole seasons too.
+- While an episode of a show is on its way out of a library, or couldn't be
+  taken out, nobody's copy of that show can be removed or deleted: `canRemove`
+  and `canDelete` are false, `why` says so, and trying anyway is a 409.
 - **Episodes**: `ShowEpisodes`, plus `note` after asking. Seasons in `wholeOnly`
   need approval and can only be asked for whole.
 
