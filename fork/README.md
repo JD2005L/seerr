@@ -73,6 +73,10 @@ build), and the `watchtower` container (it only watched Seerr).
     approved, its seasons go to Sonarr like any other's.
   - `POST /request/fanout` with `present` always counts as copying the show in,
     also when it is sent right before `absent` to enter a copy in the ledger.
+  - To go back to a version without this, empty `media_episode_removal` as well
+    once anything was deleted this way. The watchdog keeps every episode listed
+    there out of that library, and the older version never clears a row. With the
+    table empty the watchdog may copy those episodes back in.
   - Code: `server/lib/episodeRemovals.ts` (the ledger), `deleteEpisodes` in
     `server/lib/titleLibraries.ts`, `server/routes/pipeline.ts`.
 - **"Available" means available to that person.** Seerr's status is global, so

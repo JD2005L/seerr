@@ -554,7 +554,7 @@ describe('while an episode is on its way out of a library', () => {
       return res.status === 200 ? null : res.body.message;
     },
   };
-  const LEAVING = /Episodes of it are being deleted right now/;
+  const LEAVING = /Episodes of it are being deleted, or couldn't be/;
 
   for (const [name, start] of Object.entries(ways))
     it(`waits with: ${name}`, async () => {

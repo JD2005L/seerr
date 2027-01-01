@@ -98,7 +98,7 @@ const CANT_CHECK_EPISODES =
 const OTHER_LEAVING =
   "Another library's copy is being taken out right now, so this one has to stay. Try again in a few minutes.";
 const EPISODES_LEAVING =
-  'Episodes of it are being deleted right now. Try again in a few minutes.';
+  "Episodes of it are being deleted, or couldn't be. Try again in a few minutes.";
 const NOBODY: ReadonlySet<string> = new Set();
 
 // ---------------------------------------------------------------- reading
