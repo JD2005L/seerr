@@ -436,16 +436,24 @@ describe('deleting a season or an episode', () => {
       assert.deepEqual(both.map((r) => r.status).sort(), [202, 409]);
       assert.equal(sent().length, 1);
     }
-    // Nor the whole show along with it.
-    job = null;
-    fake.calls = [];
-    const mixed = await Promise.all([
-      post(people.sam, ROUTE, SEASON),
-      post(people.robin, DELETE, { whole: false }),
-      post(people.sam, DELETE, { whole: false }),
-    ]);
-    assert.equal(mixed.filter((r) => r.status === 202).length, 1);
-    assert.equal(fake.did().length, 1);
+    // Nor the whole show along with it, whichever of them comes first.
+    fake.on(`POST /api/title/tv/${SHOW}/delete`, ({ body }) => {
+      job = { state: 'deleting', ...(body as object) };
+      return [202, job];
+    });
+    const calls = [
+      () => post(people.sam, ROUTE, SEASON),
+      () => post(people.robin, DELETE, { whole: false }),
+      () => post(people.sam, DELETE, { whole: false }),
+    ];
+    for (const first of calls) {
+      job = null;
+      fake.calls = [];
+      const rest = calls.filter((c) => c !== first);
+      const mixed = await Promise.all([first, ...rest].map((c) => c()));
+      assert.equal(mixed.filter((r) => r.status === 202).length, 1);
+      assert.equal(fake.did().length, 1);
+    }
   });
 
   it("refuses while it can't tell whether something is being deleted", async () => {
