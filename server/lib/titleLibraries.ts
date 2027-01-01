@@ -10,6 +10,9 @@
 //   delete         the same libraries, but the last copy (its files go for
 //                  good) only with MANAGE_REQUESTS, or your own when
 //                  levac-deletes.json names you (levacDeletes.ts)
+//   season or      the same as delete, for the episodes chosen: deleteEpisodes.
+//   episode        While any is on its way out of a library, nothing else of
+//                  that show is deleted or taken out (episodeRemovals.ts)
 //   track          MANAGE_REQUESTS, or the owner of a library the show is in
 //
 // The Media Pipeline does the work when it can. Until it offers "libraries"
@@ -23,12 +26,14 @@ import {
 import { MediaType } from '@server/constants/media';
 import type { User } from '@server/entity/User';
 import type {
+  EpisodeDelete,
   FollowState,
   IndexedTitle,
   TitleDeleteJob,
   TitleLibraries,
   TitleLibrary,
 } from '@server/interfaces/api/pipelineInterfaces';
+import { episodesLeaving, showCopiedAgain } from '@server/lib/episodeRemovals';
 import {
   FanoutError,
   currentOwner,
@@ -50,8 +55,10 @@ import {
   pipelineActions,
   pipelineClient,
   requireAction,
+  type EpisodePick,
   type PipelineAction,
   type RawDeleteJob,
+  type RawEpisodeDelete,
   type RawLibraryIndex,
 } from '@server/lib/pipelineClient';
 import {
@@ -90,6 +97,8 @@ const CANT_CHECK_EPISODES =
   "Couldn't check which episodes only this library has, so it can't be taken out or deleted. Try again in a moment.";
 const OTHER_LEAVING =
   "Another library's copy is being taken out right now, so this one has to stay. Try again in a few minutes.";
+const EPISODES_LEAVING =
+  'Episodes of it are being deleted right now. Try again in a few minutes.';
 const NOBODY: ReadonlySet<string> = new Set();
 
 // ---------------------------------------------------------------- reading
@@ -210,6 +219,18 @@ async function ownLines(
     });
 }
 
+/** "S02E01", as the pipeline names an episode. */
+export const EPISODE_NAME = /^S(\d{2,5})E(\d{2,5})$/;
+
+/** Names of episodes, each once. */
+const areEpisodes = (value: unknown): value is string[] =>
+  Array.isArray(value) &&
+  value.every((e) => typeof e === 'string' && EPISODE_NAME.test(e)) &&
+  new Set(value).size === value.length;
+
+const numberOf = (value: unknown) =>
+  typeof value === 'number' && Number.isSafeInteger(value) ? value : null;
+
 function toJob(raw: RawDeleteJob | null): TitleDeleteJob | null {
   if (!raw) return null;
   const owner = raw.owner || raw.library;
@@ -221,8 +242,15 @@ function toJob(raw: RawDeleteJob | null): TitleDeleteJob | null {
     whole: raw.whole !== false,
     owner: owner ? normalizeOwner(owner) : null,
     library: raw.library || (owner ? ownerLabel(owner) : null),
+    season: numberOf(raw.season),
+    episode: numberOf(raw.episode),
+    episodes: areEpisodes(raw.episodes) ? raw.episodes : null,
   };
 }
+
+/** Whether it deletes some of a show, not a library's whole copy. */
+const isPartial = (job: TitleDeleteJob) =>
+  job.season !== null || job.episodes !== null;
 
 /** How a delete is going is for the library's owner and request managers. */
 const ownJob = (user: User, job: TitleDeleteJob | null) =>
@@ -344,15 +372,18 @@ function viewFor(
   can: ReadonlySet<PipelineAction>,
   ledger: Ledger,
   lines: Line[],
-  job: TitleDeleteJob | null
+  job: TitleDeleteJob | null,
+  leaving: boolean
 ): TitleLibraries {
   const self = currentOwner(user);
   const manager = managesRequests(user);
   const visible = heldWhereVisible(lines, access);
   const deleting = job?.state === 'deleting';
   // The ledger can take a few minutes to show the copy being deleted as such.
-  const gone = new Set(deleting && job?.owner ? [job.owner] : []);
-  const moving = deleting || isMoving(lines);
+  const gone = new Set(
+    deleting && job?.owner && !isPartial(job) ? [job.owner] : []
+  );
+  const moving = deleting || leaving || isMoving(lines);
   return {
     libraries: lines
       .filter(
@@ -366,7 +397,8 @@ function viewFor(
         const theirs = manager || mine;
         const loss = l.has ? lossOf(type, lines, l.owner, gone) : null;
         const lastCopy = !!loss?.last;
-        const unsure = loss?.unsure ?? null;
+        const unsure =
+          loss?.unsure ?? (l.has && leaving ? EPISODES_LEAVING : null);
         const row = theirs
           ? ledger.owners.find((o) => o.owner === l.owner)
           : undefined;
@@ -413,7 +445,8 @@ export async function titleLibraries(
   const job = can.has('delete')
     ? toJob(await pipelineClient.deleteJob(type, tmdbId).catch(() => null))
     : null;
-  return viewFor(user, type, access, can, ledger, lines, job);
+  const leaving = await someLeaving(type, tmdbId);
+  return viewFor(user, type, access, can, ledger, lines, job, leaving);
 }
 
 /** For POST /request/fanout: a title can only be copied from a library the person can see. */
@@ -456,8 +489,14 @@ function targetOwner(user: User, requested?: string): string {
 const MANAGERS_ONLY = 'Only someone who manages requests can do that.';
 const OTHER_DELETE =
   "Another library's copy is being deleted right now. Try again in a few minutes.";
+const BEING_DELETED =
+  'A copy of it is being deleted right now. Try again in a few minutes.';
 const CANT_CHECK =
   "Couldn't check who else has it, so nothing was taken out. Try again in a moment.";
+
+/** Episodes of a show on their way out of a library; read after the pipeline's answers. */
+const someLeaving = async (type: MediaType, tmdbId: number) =>
+  type === MediaType.TV && (await episodesLeaving(tmdbId));
 
 /** The delete under way for a title, or null. Throws when that can't be read. */
 async function runningDelete(
@@ -480,9 +519,8 @@ async function removalsOnHold(
 ): Promise<string | null> {
   if (!complete) return CANT_CHECK;
   try {
-    return (await runningDelete(type, tmdbId))
-      ? 'A copy of it is being deleted right now. Try again in a few minutes.'
-      : null;
+    if (await runningDelete(type, tmdbId)) return BEING_DELETED;
+    return (await someLeaving(type, tmdbId)) ? EPISODES_LEAVING : null;
   } catch {
     return CANT_CHECK;
   }
@@ -564,6 +602,8 @@ export async function changeLibraries(
         if (can.has('libraries'))
           await pipelineClient.changeLibrary(type, tmdbId, owner, want);
         else await askWorker(user, type, tmdbId, owner, want, lines);
+        if (want === 'add' && type === MediaType.TV)
+          await showCopiedAgain(owner, tmdbId);
       } catch (e) {
         // Refused outright, so still there. After a timeout it may be going.
         if (
@@ -638,8 +678,20 @@ export async function toggleLibrary(
   tvdbId: number | null,
   desiredState?: 'present' | 'absent'
 ) {
-  if (managesRequests(user))
-    return toggleFanout(user, requested, type, tmdbId, tvdbId, desiredState);
+  const toggle = async (wants = desiredState) => {
+    const done = await toggleFanout(
+      user,
+      requested,
+      type,
+      tmdbId,
+      tvdbId,
+      wants
+    );
+    if (type === MediaType.TV && done.desiredState === 'present')
+      await showCopiedAgain(done.owner, tmdbId, tvdbId);
+    return done;
+  };
+  if (managesRequests(user)) return toggle();
   const owner = targetOwner(user, requested);
   const known = (await libraryLedger(type, tmdbId, tvdbId)).tmdbId;
   return titleLock.dispatch(
@@ -661,9 +713,57 @@ export async function toggleLibrary(
         refuseLastCopy(user, type, lines, owner);
       }
       // The direction just checked, so it can't come out the other way there.
-      return toggleFanout(user, requested, type, tmdbId, tvdbId, wants);
+      return toggle(wants);
     }
   );
+}
+
+/**
+ * What goes with a library's whole copy, read at this moment. Throws when that
+ * can't be told, or when this person may not delete it now. The one rule for
+ * deleting a title and for choosing every episode of a show.
+ */
+async function wholeCopy(
+  user: User,
+  type: MediaType,
+  tmdbId: number,
+  owner: string
+): Promise<Loss> {
+  let lines: Line[] | null = null;
+  let running: TitleDeleteJob | null = null;
+  try {
+    const holding = await pipelineLines(type, tmdbId, true);
+    running = await runningDelete(type, tmdbId);
+    if (holding.complete) lines = holding.lines;
+  } catch {
+    lines = null;
+  }
+  if (!lines)
+    throw new PipelineError(
+      503,
+      "Couldn't check who else has it, so nothing was deleted. Try again in a moment."
+    );
+  if (running && running.owner !== owner)
+    throw new PipelineError(409, OTHER_DELETE);
+  if ((running && isPartial(running)) || (await someLeaving(type, tmdbId)))
+    throw new PipelineError(409, EPISODES_LEAVING);
+  if (!lines.some((l) => l.has && l.owner === owner))
+    throw new PipelineError(409, "It isn't in that library any more.");
+  const loss = lossOf(type, lines, owner);
+  if (loss.unsure)
+    throw new PipelineError(
+      loss.unsure === CANT_CHECK_EPISODES ? 503 : 409,
+      loss.unsure
+    );
+  if (!mayDelete(user, owner, loss.last))
+    throw new PipelineError(403, `${lossText(loss)} ${MANAGERS_ONLY}`);
+  // Another library may be copying from this one. Pressed twice is fine.
+  if (!managesRequests(user) && !running && isMoving(lines))
+    throw new PipelineError(
+      409,
+      "It's being copied or taken out right now, so nothing was deleted. Try again in a few minutes."
+    );
+  return loss;
 }
 
 /**
@@ -682,39 +782,8 @@ export async function deleteTitle(
   const owner = targetOwner(user, requested);
   await requireAction('delete', 'libraries');
   return titleLock.dispatch(lockKey(type, tmdbId), async () => {
-    let lines: Line[] | null = null;
-    let running: TitleDeleteJob | null = null;
-    try {
-      const holding = await pipelineLines(type, tmdbId, true);
-      running = await runningDelete(type, tmdbId);
-      if (holding.complete) lines = holding.lines;
-    } catch {
-      lines = null;
-    }
-    if (!lines)
-      throw new PipelineError(
-        503,
-        "Couldn't check who else has it, so nothing was deleted. Try again in a moment."
-      );
-    if (running && running.owner !== owner)
-      throw new PipelineError(409, OTHER_DELETE);
-    if (!lines.some((l) => l.has && l.owner === owner))
-      throw new PipelineError(409, "It isn't in that library any more.");
-    const loss = lossOf(type, lines, owner);
-    if (loss.unsure)
-      throw new PipelineError(
-        loss.unsure === CANT_CHECK_EPISODES ? 503 : 409,
-        loss.unsure
-      );
+    const loss = await wholeCopy(user, type, tmdbId, owner);
     const { last } = loss;
-    if (!mayDelete(user, owner, last))
-      throw new PipelineError(403, `${lossText(loss)} ${MANAGERS_ONLY}`);
-    // Another library may be copying from this one. Pressed twice is fine.
-    if (!managesRequests(user) && !running && isMoving(lines))
-      throw new PipelineError(
-        409,
-        "It's being copied or taken out right now, so nothing was deleted. Try again in a few minutes."
-      );
     if (last !== whole)
       throw new PipelineError(
         409,
@@ -755,6 +824,218 @@ export async function deleteStatus(
   return {
     job: ownJob(user, toJob(await pipelineClient.deleteJob(type, tmdbId))),
   };
+}
+
+// ---------------------------------------------------------------- deleting a season or an episode
+
+const CANT_TELL_EPISODES =
+  "Couldn't check which episodes that would delete, so nothing can be deleted. Try again in a moment.";
+const CANT_TELL_GOES =
+  "Couldn't check which files would be deleted for good, so nothing can be deleted. Try again in a moment.";
+
+interface EpisodeAnswer {
+  library: string;
+  episodes: string[];
+  goes: string[] | null;
+  wholeShow: boolean;
+  canDelete: boolean;
+  why: string | null;
+}
+
+/**
+ * The pipeline's answer, or null unless all of it is there and it is about this
+ * library and this season or episode. People agree to what it says, so half an
+ * answer, or one to another question, is none.
+ */
+function episodeAnswer(
+  raw: RawEpisodeDelete | null,
+  owner: string,
+  { season, episode }: EpisodePick
+): EpisodeAnswer | null {
+  const { episodes, goes, wholeShow, canDelete } = raw ?? {};
+  if (
+    typeof raw?.owner !== 'string' ||
+    normalizeOwner(raw.owner) !== owner ||
+    raw.season !== season ||
+    (raw.episode ?? null) !== episode ||
+    typeof wholeShow !== 'boolean' ||
+    typeof canDelete !== 'boolean' ||
+    !areEpisodes(episodes) ||
+    !(goes === null || areEpisodes(goes)) ||
+    goes?.some((e) => !episodes.includes(e))
+  )
+    return null;
+  const numbers = episodes.map((e) =>
+    (EPISODE_NAME.exec(e) ?? []).slice(1).map(Number)
+  );
+  // A file holding several brings the others along, but never another season's.
+  if (
+    numbers.some(([s]) => s !== season) ||
+    (episode !== null &&
+      numbers.length > 0 &&
+      !numbers.some(([, e]) => e === episode))
+  )
+    return null;
+  return {
+    library: plainText(raw.library, 100) ?? ownerLabel(owner),
+    episodes,
+    goes,
+    wholeShow,
+    canDelete,
+    why: plainText(raw.why),
+  };
+}
+
+/**
+ * Why this person can't delete these episodes now, or null. The one rule for
+ * the question and for the delete itself. The ledger is read after the
+ * pipeline's answers, which take back errors nobody is working on.
+ */
+async function episodesRefused(
+  user: User,
+  tmdbId: number,
+  owner: string,
+  { episodes, goes, wholeShow, canDelete, why }: EpisodeAnswer
+): Promise<PipelineError | null> {
+  if (!episodes.length)
+    return new PipelineError(409, "It isn't in that library.");
+  if (!goes) return new PipelineError(503, CANT_TELL_GOES);
+  try {
+    if (await runningDelete(MediaType.TV, tmdbId))
+      return new PipelineError(409, BEING_DELETED);
+  } catch {
+    return new PipelineError(503, CANT_TELL_EPISODES);
+  }
+  if (await episodesLeaving(tmdbId))
+    return new PipelineError(409, EPISODES_LEAVING);
+  if (!canDelete)
+    return new PipelineError(409, why ?? "It can't be deleted right now.");
+  if (!mayDelete(user, owner, goes.length > 0)) {
+    const which =
+      goes.length < episodes.length ? `${goes.length} of these` : 'this';
+    return new PipelineError(
+      403,
+      `Only this library has ${which}. Those files would be deleted for good. ${MANAGERS_ONLY}`
+    );
+  }
+  if (!wholeShow) return null;
+  // Every episode there: that deletes the show, and takes what that takes.
+  try {
+    const { last } = await wholeCopy(user, MediaType.TV, tmdbId, owner);
+    return last && !goes.length ? new PipelineError(503, CANT_TELL_GOES) : null;
+  } catch (e) {
+    if (e instanceof PipelineError) return e;
+    throw e;
+  }
+}
+
+async function readEpisodeDelete(
+  user: User,
+  tmdbId: number,
+  owner: string,
+  pick: EpisodePick
+) {
+  const answer = episodeAnswer(
+    await pipelineClient.episodeDelete(tmdbId, owner, pick),
+    owner,
+    pick
+  );
+  if (!answer) {
+    logger.warn('The pipeline gave no usable answer about deleting episodes', {
+      label: 'Pipeline Control',
+      tmdbId,
+      owner,
+      ...pick,
+    });
+    throw new PipelineError(503, CANT_TELL_EPISODES);
+  }
+  return {
+    answer,
+    refused: await episodesRefused(user, tmdbId, owner, answer),
+  };
+}
+
+/** What deleting a season, or one episode, from a library would do. Changes nothing. */
+export async function episodeDelete(
+  user: User,
+  tmdbId: number,
+  pick: EpisodePick,
+  requested?: string
+): Promise<EpisodeDelete> {
+  const owner = targetOwner(user, requested);
+  await requireAction('deleteEpisodes', 'delete', 'libraries');
+  const { answer, refused } = await readEpisodeDelete(
+    user,
+    tmdbId,
+    owner,
+    pick
+  );
+  return {
+    owner,
+    library: answer.library,
+    ...pick,
+    episodes: answer.episodes,
+    goes: answer.goes,
+    wholeShow: answer.wholeShow,
+    canDelete: !refused,
+    why: refused?.message ?? null,
+  };
+}
+
+/**
+ * Deletes a season, or one episode, from one library. [told] is what the person
+ * was told and agreed to. All of it is asked again at this moment: when other
+ * episodes would go, or one for good that they weren't told of, nothing does.
+ */
+export async function deleteEpisodes(
+  user: User,
+  tmdbId: number,
+  pick: EpisodePick,
+  told: { episodes: string[]; goes: string[] | null },
+  requested?: string
+): Promise<TitleDeleteJob> {
+  const owner = targetOwner(user, requested);
+  await requireAction('deleteEpisodes', 'delete', 'libraries');
+  const agreed = told.goes;
+  if (!agreed) throw new PipelineError(409, CANT_TELL_GOES);
+  return titleLock.dispatch(lockKey(MediaType.TV, tmdbId), async () => {
+    const { answer, refused } = await readEpisodeDelete(
+      user,
+      tmdbId,
+      owner,
+      pick
+    );
+    if (refused) throw refused;
+    const { episodes } = answer;
+    const goes = answer.goes ?? [];
+    if (
+      episodes.length !== told.episodes.length ||
+      !episodes.every((e) => told.episodes.includes(e))
+    )
+      throw new PipelineError(
+        409,
+        'Other episodes would be deleted now. Nothing was deleted: check and try again.'
+      );
+    if (!goes.every((e) => agreed.includes(e)))
+      throw new PipelineError(
+        409,
+        'More files would be deleted for good now. Nothing was deleted: check and try again.'
+      );
+    logAction(
+      user,
+      goes.length ? 'delete episodes and files' : 'delete episodes',
+      { tmdbId, owner, episodes, goes }
+    );
+    const job = toJob(
+      // Of what they agreed to, only what this person was just allowed.
+      await pipelineClient.deleteEpisodes(tmdbId, owner, pick, episodes, goes)
+    );
+    indexCache = null;
+    if (!job) throw new PipelineError(503, "Couldn't delete it. Try again.");
+    if (job.owner && job.owner !== owner)
+      throw new PipelineError(409, OTHER_DELETE);
+    return job;
+  });
 }
 
 // ---------------------------------------------------------------- tracking a show

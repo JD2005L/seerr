@@ -231,6 +231,30 @@ export interface TitleDeleteJob {
   whole: boolean;
   owner: string | null;
   library: string | null;
+  /** The season or episode being deleted; both null for a whole title. */
+  season: number | null;
+  episode: number | null;
+  /** All the episodes that go, "S02E01"; null for a whole title. */
+  episodes: string[] | null;
+}
+
+/** What deleting a season or an episode from one library would do. */
+export interface EpisodeDelete {
+  owner: string;
+  library: string;
+  season: number;
+  /** Null for the whole season. */
+  episode: number | null;
+  /** What would be deleted, "S02E01", with what shares a file with it. */
+  episodes: string[];
+  /** Those whose files go for good. Null when that can't be told: nothing may be deleted then. */
+  goes: string[] | null;
+  /** That is every episode of the show in this library. */
+  wholeShow: boolean;
+  /** Whether the caller may delete them now. */
+  canDelete: boolean;
+  /** Why they can't, or null. */
+  why: string | null;
 }
 
 /** One title of the library index, with only the libraries the caller can see. */

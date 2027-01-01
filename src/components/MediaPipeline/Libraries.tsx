@@ -319,7 +319,7 @@ const Libraries = ({
                 <div className="flex items-start gap-3 rounded-md bg-gray-700/60 p-3 text-sm">
                   <Spinner className="h-5 w-5 flex-shrink-0" />
                   <span>
-                    {job.whole
+                    {job.whole && job.season === null
                       ? intl.formatMessage(messages.deletingfiles)
                       : intl.formatMessage(messages.deleting, {
                           name: name(job.owner),

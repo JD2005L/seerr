@@ -36,6 +36,40 @@ build), and the `watchtower` container (it only watched Seerr).
   (no Delete then). Code: `src/components/MediaPipeline/Libraries.tsx`,
   `LibrariesLine.tsx`, `server/lib/titleLibraries.ts`, `server/lib/fanout.ts`,
   `server/constants/fanout.ts`.
+- **Deleting a season or an episode.** From one library, while the rest of the
+  show stays. `GET` and `POST /pipeline/title/tv/{id}/delete/episodes` ask the
+  Media Pipeline what would go, and then have it done. Needs the pipeline's
+  `deleteEpisodes` action, and is a 404 until then. Nothing on this site has a
+  button for it: the Levac TV app uses it.
+  - The ledger is `media_episode_removal`: one row per library owner, show and
+    episode, `remove_pending`, `removed` or `error`. Like `media_fanout_intent`
+    it is made on first use, outside the migrations, and the media routing
+    watchdog reads and writes it in the SQLite file. So its columns are an
+    agreement with the watchdog: `owner`, `tmdbId`, `tvdbId`, `season`,
+    `episode`, `status`, `lossAllowed`, `lastError`, `requestedAt`, `updatedAt`.
+  - `lossAllowed` is somebody's yes to losing that episode's file for good, for
+    that one delete. `requestedAt` is when it was asked, set again every time,
+    because the watchdog ignores an old yes.
+  - The pipeline reads and writes it through `GET` and
+    `POST /request/fanout/episodes` (request managers only, so its admin key).
+    Both answer with the rows, as a list. The body is `{"owner", "tmdbId",
+    "tvdbId"?, "episodes": [[2, 1]], "desiredState": "absent" or "present",
+    "goes"?: [[2, 1]], "done"?}`. `absent` has the watchdog delete them, or with
+    `done` only records that they are gone. `goes` are those that may go for
+    good; every other episode in the call loses an earlier yes. `present`
+    deletes the rows. A call is saved whole or not at all.
+  - A row keeps the episode out of that library until its owner asks again.
+    These delete rows: `present`; copying the whole show in, from the panel or
+    with `POST /request/fanout`; and a new request for the show, for its
+    seasons, in the library it goes to (its root folder's, or else the
+    requester's own). Seasons added to a waiting request count as a new request.
+    One made with `skipSearch` deletes none: the pipeline does that for the
+    episodes it is then asked for. A request that is refused or can't be saved
+    deletes none either.
+  - `POST /request/fanout` with `present` always counts as copying the show in,
+    also when it is sent right before `absent` to enter a copy in the ledger.
+  - Code: `server/lib/episodeRemovals.ts` (the ledger), `deleteEpisodes` in
+    `server/lib/titleLibraries.ts`, `server/routes/pipeline.ts`.
 - **"Available" means available to that person.** Seerr's status is global, so
   a poster showed the green check for a title only in someone else's library.
   `GET /api/v1/library/mine` (`server/routes/library.ts`) returns the title keys
@@ -247,6 +281,8 @@ build), and the `watchtower` container (it only watched Seerr).
 | Copy in, take out | their own library; any library for a request manager. Never the last copy |
 | Delete a copy others have all of too | the library's owner or a request manager |
 | Delete the last copy, files and all | a request manager; the library's own owner if `levac-deletes.json` names them |
+| Delete a season or an episode others have too | the library's owner or a request manager |
+| Delete a season or an episode when files go for good | a request manager; the library's own owner if `levac-deletes.json` names them |
 | See how a delete is going | the library's owner or a request manager |
 | Download the Levac TV app | anyone signed in |
 
@@ -269,13 +305,27 @@ build), and the `watchtower` container (it only watched Seerr).
   through Delete, which also refuses when the answer changed since the person
   confirmed. The pipeline is sent what they were told (`whole`) and checks it
   once more.
+- Deleting a season or an episode goes by the same rule, for those episodes only.
+  The pipeline says which would be deleted and which of their files go for good.
+  Seerr reads that again when it's confirmed and refuses when it is no longer
+  what the person was told, when it can't be told (for managers too), or when
+  the answer is incomplete or about something else. Who may is decided from that
+  second answer, and the pipeline only hears of files that were in both. All the
+  episodes a library has is a delete of the show, with that one's checks.
+- An episode on its way out of a library is nobody's backup. While any of a show
+  is `remove_pending` or `error` in the ledger, in whichever library, no other
+  delete or take-out of that show starts. The pipeline takes back an `error`
+  nobody is working on when it is asked about the show, so Seerr reads the
+  ledger after the pipeline's answer. Managers' calls to `POST /request/fanout`
+  pass, as below.
 - `levac-deletes.json` in the config directory, `{"ownLastCopy": ["sam"]}`,
   names the library owners who may delete the last copy in their own library,
-  which deletes the files for good. Upper or lower case doesn't matter. No file,
-  or one that can't be read or isn't that shape, means nobody. An edit counts
-  at once, without a restart. It gives nothing on anybody else's library, and
-  taking out still leaves the last copy. Code: `server/lib/levacDeletes.ts`, and
-  `mayDelete` in `titleLibraries.ts` for both the button and the delete itself.
+  of a title or of an episode, which deletes the files for good. Upper or
+  lower case doesn't matter. No file, or one that can't be read or isn't that
+  shape, means nobody. An edit counts at once, without a restart. It gives
+  nothing on anybody else's library, and taking out still leaves the last
+  copy. Code: `server/lib/levacDeletes.ts`, and `mayDelete` in
+  `titleLibraries.ts` for both the button and the delete itself.
 - `POST /request/fanout` holds everybody but request managers to the same rule.
   Managers pass because the pipeline calls it with the admin key while it takes
   out or deletes a copy itself.

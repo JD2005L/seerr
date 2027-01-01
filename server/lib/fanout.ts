@@ -26,6 +26,7 @@ import axios from 'axios';
 import { createHmac } from 'crypto';
 import { readFileSync } from 'fs';
 import path from 'path';
+import type { EntityManager } from 'typeorm';
 
 export function normalizeOwner(value: string): string {
   return value
@@ -99,8 +100,13 @@ export function fanoutParameters(sql: string, dialect: string): string {
     : sql;
 }
 
-async function fanoutQuery(sql: string, parameters: unknown[] = []) {
-  return datasource.query(
+/** [manager]: to run it inside a save's own transaction. */
+export async function fanoutQuery(
+  sql: string,
+  parameters: unknown[] = [],
+  manager?: EntityManager
+) {
+  return (manager ?? datasource).query(
     fanoutParameters(sql, datasource.options.type),
     parameters
   );
@@ -175,7 +181,7 @@ export async function ensureFanoutTable(): Promise<void> {
     where source = 'seerr-ui' and requestId > 0 and requestId < 100000000`);
 }
 
-async function mediaFor(
+export async function mediaFor(
   type: MediaType,
   tmdbId: number | null,
   tvdbId: number | null
@@ -211,7 +217,7 @@ export function fanoutTime(value: unknown): number | null {
   return Number.isNaN(time) ? null : time;
 }
 
-function isoTime(value: unknown): string | null {
+export function isoTime(value: unknown): string | null {
   const time = fanoutTime(value);
   return time === null ? null : new Date(time).toISOString();
 }
